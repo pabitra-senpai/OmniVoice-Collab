@@ -21,6 +21,7 @@ Zero-shot TTS with voice cloning and voice design in 600+ languages — a Gradio
 | 🧹 **Pre / post processing** | `postprocess_output`, `preprocess_prompt`, `pad_duration`, `fade_duration` |
 | 📚 **Long-form generation** | `audio_chunk_duration` / `audio_chunk_threshold` |
 | 🌍 **Language selection** | Official 646-language dropdown (search by name) or any language code (`en`, `bn`, `zh`, ...) |
+| 🗣️ **Non-verbal & pronunciation** | Quick-insert `[laughter]` and 12 other tags, pinyin tone overrides, CMU phoneme overrides, plus inline validation |
 | 🖥️ **Device / dtype / checkpoint** | Choose `cuda:N`, `cpu`, `mps`, `xpu`, `fp16`/`bf16`/`fp32`, and any HF id or local checkpoint |
 | ♻️ **Voice prompt reuse** | `create_voice_clone_prompt` → save/load `.pt` across sessions |
 | 🧩 **LoRA adapters** | Apply a LoRA checkpoint in-memory from the UI |
@@ -71,6 +72,18 @@ string. English accents only affect English speech; Chinese dialects only affect
 The **Language** field is populated from the official `data/lang_id_name_map.tsv` (646 languages),
 is searchable, and also accepts custom language codes. If the TSV is unavailable, the app falls
 back to a built-in list of common languages.
+
+### 🗣️ Non-verbal tags and pronunciation
+
+The **Pronunciation / non-verbal helper** in the Single tab appends inline controls to the text:
+
+- **Non-verbal tags** — `[laughter]`, `[sigh]`, `[confirmation-en]`, `[question-en]`,
+  `[question-ah]`, `[question-oh]`, `[question-ei]`, `[question-yi]`, `[surprise-ah]`,
+  `[surprise-oh]`, `[surprise-wa]`, `[surprise-yo]`, `[dissatisfaction-hnn]`.
+- **Chinese pinyin** — enter characters and pinyin with a tone number; the helper joins them as
+  `打ZHE2`.
+- **English CMU phonemes** — enter uppercase phonemes; the helper wraps them as `[B EY1 S]`.
+- **Validate text** — flags unknown tags and counts valid tags / pinyin annotations.
 
 The **Engine / System** tab also provides:
 

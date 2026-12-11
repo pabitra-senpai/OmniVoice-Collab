@@ -29,6 +29,7 @@ import gc
 import inspect
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -168,6 +169,24 @@ def _load_languages() -> list[str]:
 
 
 LANGUAGES = _load_languages()
+
+# Official inline non-verbal tags supported by OmniVoice.
+NONVERBAL_TAGS = [
+    "[laughter]",
+    "[sigh]",
+    "[confirmation-en]",
+    "[question-en]",
+    "[question-ah]",
+    "[question-oh]",
+    "[question-ei]",
+    "[question-yi]",
+    "[surprise-ah]",
+    "[surprise-oh]",
+    "[surprise-wa]",
+    "[surprise-yo]",
+    "[dissatisfaction-hnn]",
+]
+_NONVERBAL_SET = {tag.strip("[]") for tag in NONVERBAL_TAGS}
 
 
 # --------------------------------------------------------------------------- #
@@ -1060,6 +1079,65 @@ def ui_clear_instruct():
     return ("", "", *[gr.update(value="Any") for _ in range(6)])
 
 
+def _append_snippet(text, snippet) -> str:
+    """Append a snippet to the text, keeping a single separating space."""
+    text = text or ""
+    snippet = (snippet or "").strip()
+    if not snippet:
+        return text
+    if not text.strip():
+        return snippet
+    separator = "" if text.endswith((" ", "\n")) else " "
+    return f"{text}{separator}{snippet}"
+
+
+def ui_insert_tag(text, tag) -> str:
+    return _append_snippet(text, tag)
+
+
+def ui_insert_pinyin(text, chars, pinyin) -> str:
+    chars = (chars or "").strip()
+    pinyin = (pinyin or "").strip().upper()
+    if not chars or not pinyin:
+        raise gr.Error("Enter both the Chinese character(s) and the pinyin with a tone number.")
+    if not re.search(r"[1-5]", pinyin):
+        raise gr.Error("Pinyin must include a tone number 1-5, e.g. ZHE2.")
+    return _append_snippet(text, f"{chars}{pinyin}")
+
+
+def ui_insert_phonemes(text, phonemes) -> str:
+    phonemes = (phonemes or "").strip().upper()
+    if not phonemes:
+        raise gr.Error("Enter CMU phonemes, e.g. B EY1 S.")
+    if not re.fullmatch(r"[A-Z0-9 ]+", phonemes):
+        raise gr.Error("CMU phonemes must contain only uppercase letters, digits and spaces.")
+    return _append_snippet(text, f"[{phonemes}]")
+
+
+def ui_validate_text(text) -> str:
+    text = text or ""
+    messages = []
+
+    tags = re.findall(r"\[([^\]]+)\]", text)
+    unknown = [
+        tag
+        for tag in tags
+        if tag not in _NONVERBAL_SET and not re.fullmatch(r"[A-Z0-9 ]+", tag)
+    ]
+    if unknown:
+        messages.append("⚠️ Unknown tag(s): " + ", ".join(f"[{tag}]" for tag in unknown))
+    elif tags:
+        messages.append(f"✅ {len(tags)} inline tag(s) look valid.")
+
+    pinyin = re.findall(r"[\u4e00-\u9fff]+[A-Z]+[1-5]", text)
+    if pinyin:
+        messages.append(f"✅ {len(pinyin)} pinyin annotation(s) detected.")
+
+    if not messages:
+        messages.append("No inline tags or pronunciation annotations found.")
+    return "\n".join(messages)
+
+
 def ui_mode(mode):
     return (
         gr.update(visible=mode == "Voice Cloning"),
@@ -1149,6 +1227,41 @@ def build_demo() -> gr.Blocks:
                             with gr.Row():
                                 design_apply = gr.Button("✅ Apply to instruction")
                                 design_clear = gr.Button("Clear")
+
+                        with gr.Accordion("🗣️ Pronunciation / non-verbal helper", open=False):
+                            gr.Markdown(
+                                "Insert expressive non-verbal tags or pronunciation overrides into "
+                                "the text. Snippets are appended to the end of the text box."
+                            )
+                            with gr.Row():
+                                tag_choice = gr.Dropdown(
+                                    NONVERBAL_TAGS,
+                                    value="[laughter]",
+                                    label="Non-verbal tag",
+                                )
+                                tag_insert = gr.Button("➕ Insert tag")
+                            gr.Markdown(
+                                "**Chinese pinyin** — the characters and pinyin with a tone number "
+                                "are joined together, e.g. `打ZHE2`.\n\n"
+                                "**English CMU** — uppercase phonemes in brackets, e.g. `[B EY1 S]`."
+                            )
+                            with gr.Row():
+                                pinyin_chars = gr.Textbox(
+                                    label="Chinese character(s)", placeholder="e.g. 打"
+                                )
+                                pinyin_tones = gr.Textbox(
+                                    label="Pinyin + tone number", placeholder="e.g. ZHE2"
+                                )
+                                pinyin_insert = gr.Button("➕ Insert pinyin")
+                            with gr.Row():
+                                cmu_phonemes = gr.Textbox(
+                                    label="CMU phonemes", placeholder="e.g. B EY1 S"
+                                )
+                                cmu_insert = gr.Button("➕ Insert phonemes")
+                            validate_btn = gr.Button("🔍 Validate text")
+                            validate_status = gr.Textbox(
+                                label="Validation", lines=3, interactive=False
+                            )
 
                         with gr.Group(visible=True) as clone_group:
                             ref_audio = gr.Audio(
@@ -1310,6 +1423,27 @@ def build_demo() -> gr.Blocks:
                         design_gender, design_age, design_pitch,
                         design_style, design_accent, design_dialect,
                     ],
+                )
+
+                tag_insert.click(
+                    ui_insert_tag,
+                    inputs=[text, tag_choice],
+                    outputs=[text],
+                )
+                pinyin_insert.click(
+                    ui_insert_pinyin,
+                    inputs=[text, pinyin_chars, pinyin_tones],
+                    outputs=[text],
+                )
+                cmu_insert.click(
+                    ui_insert_phonemes,
+                    inputs=[text, cmu_phonemes],
+                    outputs=[text],
+                )
+                validate_btn.click(
+                    ui_validate_text,
+                    inputs=[text],
+                    outputs=[validate_status],
                 )
 
                 save_prompt_btn.click(
