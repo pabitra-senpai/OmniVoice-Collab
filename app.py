@@ -229,9 +229,9 @@ def ui_generate(
     mode_key = MODE_KEYS.get(mode, "auto")
 
     if mode_key == "clone" and not ref_audio:
-        raise gr.Error("Voice Cloning-এর জন্য একটা reference audio দিন (৩–১০ সেকেন্ড).")
+        raise gr.Error("Voice Cloning requires a reference audio clip (3-10 seconds).")
     if mode_key == "design" and not (instruct and instruct.strip()):
-        raise gr.Error("Voice Design-এর জন্য instruct লিখুন, যেমন: female, low pitch, british accent")
+        raise gr.Error("Voice Design requires an instruction, e.g. female, low pitch, british accent")
 
     try:
         wav, elapsed = generate_wav(
@@ -256,7 +256,7 @@ def ui_generate(
     audio_sec = len(wav) / SAMPLE_RATE
     rtf = elapsed / audio_sec if audio_sec > 0 else 0.0
     lines = [
-        "✅ সফলভাবে তৈরি হয়েছে",
+        "✅ Generation completed",
         f"⏱️ Generation time : {elapsed:.2f}s",
         f"🔊 Audio length     : {audio_sec:.2f}s",
         f"⚡ RTF              : {rtf:.3f}",
@@ -272,11 +272,11 @@ def ui_generate(
 
 def ui_batch(jsonl_path, num_step, speed, normalize_text, save_copy, out_dir):
     if not jsonl_path:
-        raise gr.Error("একটা .jsonl ফাইল আপলোড করুন।")
+        raise gr.Error("Please upload a .jsonl file.")
 
     path = jsonl_path if isinstance(jsonl_path, str) else getattr(jsonl_path, "name", None)
     if not path or not os.path.exists(path):
-        raise gr.Error("ফাইলটি পড়া যাচ্ছে না।")
+        raise gr.Error("Could not read the uploaded file.")
 
     rows = []
     with open(path, "r", encoding="utf-8") as fh:
@@ -287,10 +287,10 @@ def ui_batch(jsonl_path, num_step, speed, normalize_text, save_copy, out_dir):
             try:
                 rows.append(json.loads(line))
             except json.JSONDecodeError as exc:
-                raise gr.Error(f"লাইন {line_no}: invalid JSON ({exc})") from exc
+                raise gr.Error(f"Line {line_no}: invalid JSON ({exc})") from exc
 
     if not rows:
-        raise gr.Error("JSONL ফাইল খালি।")
+        raise gr.Error("The JSONL file is empty.")
 
     workdir = Path(tempfile.mkdtemp(prefix="omnivoice_batch_"))
     log = []
@@ -356,9 +356,9 @@ def build_demo() -> gr.Blocks:
         gr.Markdown(
             """
 # 🎙️ OmniVoice Studio
-**৬০০+ ভাষায় ভয়েস ক্লোনিং / ভয়েস ডিজাইন / অটো ভয়েস TTS**
+**Voice cloning / voice design / auto voice TTS in 600+ languages**
 
-> প্রথমবার Generate চাপলে মডেল ডাউনলোড ও লোড হবে (কয়েক মিনিট লাগতে পারে)।
+> The first time you click Generate, the model will be downloaded and loaded (this can take a few minutes).
 """
         )
 
@@ -375,47 +375,47 @@ def build_demo() -> gr.Blocks:
                         text = gr.Textbox(
                             label="Text to speak",
                             lines=5,
-                            placeholder="যে বাক্যটি বলতে চান সেটি লিখুন...",
+                            placeholder="Type the sentence you want the model to speak...",
                         )
 
                         with gr.Group(visible=True) as clone_group:
                             ref_audio = gr.Audio(
-                                label="Reference audio (৩–১০ সেকেন্ড)",
+                                label="Reference audio (3-10 seconds)",
                                 type="filepath",
                                 sources=["upload", "microphone"],
                             )
                             ref_text = gr.Textbox(
-                                label="Reference transcript (ঐচ্ছিক)",
-                                placeholder="ফাঁকা রাখলে Whisper নিজেই transcribe করবে",
+                                label="Reference transcript (optional)",
+                                placeholder="Leave blank and Whisper will transcribe it automatically",
                             )
 
                         with gr.Group(visible=False) as design_group:
                             instruct = gr.Textbox(
                                 label="Voice instruction",
                                 value="female, low pitch, british accent",
-                                placeholder="যেমন: male, elderly, whisper  |  female, child, american accent",
+                                placeholder="e.g. male, elderly, whisper  |  female, child, american accent",
                             )
 
                         with gr.Group(visible=False) as auto_group:
                             gr.Markdown(
-                                "_কোনো reference বা instruction ছাড়াই মডেল নিজে একটা কণ্ঠ বেছে নেবে।_"
+                                "_With no reference audio or instruction, the model will pick a voice automatically._"
                             )
 
                         with gr.Accordion("⚙️ Generation parameters", open=False):
                             num_step = gr.Slider(
                                 minimum=8, maximum=64, value=32, step=1,
-                                label="num_step (কম = দ্রুত, বেশি = ভালো)",
+                                label="num_step (lower = faster, higher = better quality)",
                             )
                             speed = gr.Slider(
                                 minimum=0.5, maximum=2.0, value=1.0, step=0.05,
-                                label="speed (>1 = দ্রুত কথা)",
+                                label="speed (>1 = faster speech)",
                             )
                             duration = gr.Number(
-                                value=0, label="duration (seconds, 0 = auto; speed override করে)"
+                                value=0, label="duration (seconds, 0 = auto; overrides speed)"
                             )
                             normalize_text = gr.Checkbox(
                                 value=False,
-                                label="Normalize numbers / text (omnivoice[tn] লাগবে)",
+                                label="Normalize numbers / text (requires omnivoice[tn])",
                             )
                             seed = gr.Number(value=-1, label="seed (-1 = random)")
 
@@ -457,15 +457,15 @@ def build_demo() -> gr.Blocks:
             with gr.Tab("📦 Batch (JSONL)"):
                 gr.Markdown(
                     """
-প্রতি লাইনে একটা JSON object। শুধু `id` আর `text` লাগবে; বাকিগুলো ঐচ্ছিক।
+Each line is a JSON object. Only `id` and `text` are required; everything else is optional.
 
 ```json
 {"id": "sample_001", "text": "Hello world"}
-{"id": "sample_002", "text": "আমার সোনার বাংলা", "ref_audio": "/content/drive/MyDrive/ref.wav", "ref_text": "..."}
+{"id": "sample_002", "text": "This is a cloned voice.", "ref_audio": "/content/drive/MyDrive/ref.wav", "ref_text": "..."}
 {"id": "sample_003", "text": "This is a test.", "instruct": "male, british accent"}
 ```
 
-ফিল্ড: `id`, `text`, `ref_audio`, `ref_text`, `instruct`, `num_step`, `speed`, `duration`, `seed`, `normalize_text`
+Fields: `id`, `text`, `ref_audio`, `ref_text`, `instruct`, `num_step`, `speed`, `duration`, `seed`, `normalize_text`
 """
                 )
                 with gr.Row():
@@ -509,11 +509,11 @@ def build_demo() -> gr.Blocks:
                 reload_btn.click(ui_reload, outputs=info)
                 gr.Markdown(
                     """
-**টিপস**
-- ভালো ফলাফলের জন্য reference audio ৩–১০ সেকেন্ড রাখুন।
-- Cross-lingual cloning-এ accent reference audio-র ভাষা থেকে আসবে।
-- OOM হলে `num_step` কমান বা runtime রিস্টার্ট করুন।
-- `--share` ছাড়া শুধু লোকাল URL পাবেন।
+**Tips**
+- Use a 3-10 second reference audio clip for the best results.
+- In cross-lingual cloning, the accent comes from the reference audio language.
+- If you hit OOM, lower `num_step` or restart the runtime.
+- Without `--share` you only get a local URL.
 """
                 )
 
