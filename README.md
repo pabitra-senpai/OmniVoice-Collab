@@ -134,6 +134,42 @@ pip install flashinfer-python==0.6.15.post1 "flashinfer-jit-cache==0.6.15.post1+
 
 ---
 
+## ✅ Feature coverage
+
+Everything below is available from the Gradio UI.
+
+| Area | Supported |
+|---|---|
+| TTS modes | Voice Cloning, Voice Design, Auto Voice |
+| Cloning inputs | Reference audio, reference transcript, reusable `.pt` prompt |
+| Combined control | `ref_audio` + `instruct` together |
+| Voice design | Guided builder (gender, age, pitch, whisper, 10 accents, 12 dialects) |
+| Languages | 646-language searchable dropdown + custom codes |
+| Decoding | `num_step`, `guidance_scale`, `t_shift`, `denoise`, temperatures, layer penalty |
+| Duration / speed | `speed`, fixed `duration`, `seed`, `normalize_text` |
+| Long form | `audio_chunk_duration` / `audio_chunk_threshold` |
+| Pre / post | `preprocess_prompt`, `postprocess_output`, `pad_duration`, `fade_duration` |
+| Inline control | Non-verbal tags, pinyin tone overrides, CMU phonemes, validation |
+| Output | WAV / MP3 / FLAC / OGG, 16–48 kHz, custom filename prefix |
+| Batch | True batched or sequential engine, duration-aware packing, per-item overrides |
+| Adapters | Apply LoRA in memory, merge to a standalone checkpoint |
+| Acceleration | FlashInfer + optional CUDA graphs |
+| Runtime | Device / dtype / checkpoint selection, Whisper ASR model/device |
+| Persistence | Google Drive save for audio and voice prompts |
+
+The following official workflows stay on the command line (not replicated in the UI):
+
+| Workflow | Official tool |
+|---|---|
+| Full fine-tuning | `omnivoice.cli.train` / `accelerate launch` |
+| LoRA fine-tuning | `omnivoice[lora]` training configs |
+| Data preparation / tokenization | `omnivoice/scripts/*`, `data_config_*.json` |
+| Evaluation (WER, SIM-o, UTMOS) | `omnivoice[eval]` |
+| Multi-GPU batched inference | `omnivoice-infer-batch`, `accelerate launch` |
+| Standalone CLIs | `omnivoice-infer`, `omnivoice-infer-batch`, `omnivoice-merge-lora`, `omnivoice-demo` |
+
+---
+
 ## 🚀 Run on Google Colab (easiest)
 
 ### Option 1 — Upload the notebook
