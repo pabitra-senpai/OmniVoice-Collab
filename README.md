@@ -113,6 +113,29 @@ The result is a normal HuggingFace checkpoint (`config.json`, `model.safetensors
 uses fp32 and unloads the current model to free memory; the model reloads on the next generation.
 Requires `pip install "omnivoice[lora]"`.
 
+### 🎭 Character voice prompt library
+
+For repeated AI-character voice cloning, save one reusable voice prompt per character instead of
+uploading reference audio every time.
+
+1. **Pick a clean reference** — 8–12 seconds of dry speech with no music, SFX or echo.
+2. **Create the prompt** — in the Single tab, select **Voice Cloning**, upload the clip, and click
+   **Create voice prompt from reference**. Save it as `characters/<name>.pt` (for example on Drive).
+3. **Lock the style** — set **Voice instruction** (e.g. `female, young adult, soft, british accent`).
+   It is combined with the saved prompt.
+4. **Generate a batch** — list one JSON object per line, pointing `voice_prompt` at the saved file:
+
+   ```json
+   {"id": "ep01_001", "text": "First line.", "voice_prompt": "characters/hero.pt", "instruct": "female, young adult, soft"}
+   {"id": "ep01_002", "text": "Second line.", "voice_prompt": "characters/hero.pt"}
+   ```
+
+5. **Check the result** — run `python evaluate.py --manifest ... --wav-dir ...` to inspect WER/CER
+   and audio stats. If the same character drifts across lines, consider LoRA fine-tuning.
+
+> Tips: try 2–3 reference clips and keep the best; `preprocess_prompt=True` and `denoise=True` help;
+> in cross-lingual cloning the accent follows the reference audio's language.
+
 The **Engine / System** tab also provides:
 
 - **Model / device / dtype** — load any HF id or local checkpoint on `cuda:N`, `cpu`, `mps` or `xpu`, in `fp16` / `bf16` / `fp32`.
