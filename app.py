@@ -426,8 +426,237 @@ def ui_save_prompt(ref_audio, ref_text, save_prompt_copy, prompt_dir):
     return path, "\n".join(msg)
 
 
+def _as_bool(value) -> bool:
+    """Accept real booleans as well as strings such as "false" from JSON."""
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "0", "false", "no", "off")
+    return bool(value)
+
+
+def _item_id(item, idx: int) -> str:
+    return str(item.get("id", f"sample_{idx:04d}")).replace("/", "_").replace("\\", "_")
+
+
+def _audio_duration(path: str) -> float:
+    try:
+        info = sf.info(path)
+        return info.frames / info.samplerate
+    except Exception:
+        try:
+            data, sample_rate = sf.read(path)
+            return len(data) / sample_rate
+        except Exception:
+            return 2.0
+
+
+_estimator = None
+_estimator_ready = False
+
+
+def _duration_estimator():
+    global _estimator, _estimator_ready
+    if not _estimator_ready:
+        _estimator_ready = True
+        try:
+            from omnivoice.utils.duration import RuleDurationEstimator
+
+            _estimator = RuleDurationEstimator()
+        except Exception:
+            _estimator = None
+    return _estimator
+
+
+def _estimate_item_duration(item: dict) -> float:
+    ref_audio = item.get("ref_audio")
+    ref_dur = _audio_duration(ref_audio) if ref_audio else 0.0
+
+    if item.get("duration") not in (None, 0, ""):
+        try:
+            return ref_dur + float(item["duration"])
+        except (TypeError, ValueError):
+            pass
+
+    text = item.get("text") or ""
+    estimator = _duration_estimator()
+    if estimator is not None:
+        try:
+            generated = estimator.estimate_duration(
+                text,
+                item.get("ref_text") or "",
+                ref_dur if ref_audio else 0.5,
+                low_threshold=2.0,
+            )
+            return ref_dur + float(generated)
+        except Exception:
+            pass
+
+    # Rough fallback: ~12 characters per second.
+    return ref_dur + max(2.0, len(text) / 12.0)
+
+
+def _pack_batches(pairs, batch_size, batch_duration):
+    """Pack (index, item) pairs into batches, longest first."""
+    if not pairs:
+        return []
+    ordered = sorted(pairs, key=lambda pair: _estimate_item_duration(pair[1]), reverse=True)
+    size = int(batch_size or 0)
+    limit = float(batch_duration or 0)
+
+    if size > 0:
+        return [ordered[i : i + size] for i in range(0, len(ordered), size)]
+    if limit <= 0:
+        size = 4
+        return [ordered[i : i + size] for i in range(0, len(ordered), size)]
+
+    batches, current, total = [], [], 0.0
+    for pair in ordered:
+        duration = _estimate_item_duration(pair[1])
+        if duration > limit:
+            batches.append([pair])
+            continue
+        if total + duration <= limit:
+            current.append(pair)
+            total += duration
+        else:
+            if current:
+                batches.append(current)
+            current, total = [pair], duration
+    if current:
+        batches.append(current)
+    return batches
+
+
+def _batch_defaults(num_step, speed, guidance_scale, t_shift, denoise,
+                    postprocess_output, language, normalize_text) -> dict:
+    return {
+        "num_step": int(num_step or 32),
+        "speed": speed,
+        "guidance_scale": float(guidance_scale),
+        "t_shift": float(t_shift),
+        "denoise": _as_bool(denoise),
+        "postprocess_output": _as_bool(postprocess_output),
+        "language": language,
+        "normalize_text": _as_bool(normalize_text),
+        "preprocess_prompt": True,
+        "position_temperature": 5.0,
+        "class_temperature": 0.0,
+        "layer_penalty_factor": 5.0,
+        "pad_duration": 0.1,
+        "fade_duration": 0.1,
+        "audio_chunk_duration": 15.0,
+        "audio_chunk_threshold": 30.0,
+    }
+
+
+def _generate_one(item: dict, defaults: dict, out_path: str, sample_rate: int):
+    """Generate one item sequentially (honours all per-item overrides)."""
+    vc_prompt = None
+    prompt_path = item.get("voice_prompt") or item.get("voice_prompt_file")
+    if prompt_path:
+        vc_prompt = _load_voice_prompt(prompt_path)
+
+    wav, elapsed = generate_wav(
+        text=(item.get("text") or "").strip(),
+        ref_audio=item.get("ref_audio"),
+        ref_text=item.get("ref_text"),
+        instruct=item.get("instruct"),
+        voice_clone_prompt=vc_prompt,
+        language=item.get("language", item.get("language_id", defaults["language"])),
+        num_step=int(item.get("num_step", defaults["num_step"]) or defaults["num_step"]),
+        guidance_scale=float(item.get("guidance_scale", defaults["guidance_scale"])),
+        t_shift=float(item.get("t_shift", defaults["t_shift"])),
+        denoise=_as_bool(item.get("denoise", defaults["denoise"])),
+        position_temperature=float(
+            item.get("position_temperature", defaults["position_temperature"])
+        ),
+        class_temperature=float(item.get("class_temperature", defaults["class_temperature"])),
+        layer_penalty_factor=float(
+            item.get("layer_penalty_factor", defaults["layer_penalty_factor"])
+        ),
+        speed=item.get("speed", defaults["speed"]),
+        duration=item.get("duration"),
+        postprocess_output=_as_bool(
+            item.get("postprocess_output", defaults["postprocess_output"])
+        ),
+        preprocess_prompt=_as_bool(
+            item.get("preprocess_prompt", defaults["preprocess_prompt"])
+        ),
+        pad_duration=float(item.get("pad_duration", defaults["pad_duration"])),
+        fade_duration=float(item.get("fade_duration", defaults["fade_duration"])),
+        audio_chunk_duration=float(
+            item.get("audio_chunk_duration", defaults["audio_chunk_duration"])
+        ),
+        audio_chunk_threshold=float(
+            item.get("audio_chunk_threshold", defaults["audio_chunk_threshold"])
+        ),
+        normalize_text=_as_bool(item.get("normalize_text", defaults["normalize_text"])),
+        seed=item.get("seed"),
+    )
+    _write_wav(wav, out_path, sample_rate)
+    return wav, elapsed
+
+
+def _generate_batch(items, defaults: dict):
+    """Run one true batched generation using the list-input API."""
+    model = get_model()
+    texts = [str(item.get("text", "")).strip() for item in items]
+    langs = [
+        (item.get("language", item.get("language_id", defaults["language"])) or None)
+        for item in items
+    ]
+    refs = [item.get("ref_audio") for item in items]
+    ref_texts = [item.get("ref_text") or None for item in items]
+    instructs = [item.get("instruct") or None for item in items]
+    durations = [item.get("duration") for item in items]
+    speeds = [item.get("speed", defaults["speed"]) for item in items]
+
+    kwargs = {
+        "text": texts,
+        "num_step": int(defaults["num_step"]),
+        "guidance_scale": float(defaults["guidance_scale"]),
+        "t_shift": float(defaults["t_shift"]),
+        "denoise": bool(defaults["denoise"]),
+        "position_temperature": float(defaults["position_temperature"]),
+        "class_temperature": float(defaults["class_temperature"]),
+        "layer_penalty_factor": float(defaults["layer_penalty_factor"]),
+        "postprocess_output": bool(defaults["postprocess_output"]),
+        "preprocess_prompt": bool(defaults["preprocess_prompt"]),
+        "pad_duration": float(defaults["pad_duration"]),
+        "fade_duration": float(defaults["fade_duration"]),
+        "audio_chunk_duration": float(defaults["audio_chunk_duration"]),
+        "audio_chunk_threshold": float(defaults["audio_chunk_threshold"]),
+    }
+    if any(lang is not None for lang in langs):
+        kwargs["language"] = langs
+    if any(ref is not None for ref in refs):
+        kwargs["ref_audio"] = refs
+    if any(text is not None for text in ref_texts):
+        kwargs["ref_text"] = ref_texts
+    if any(instr is not None for instr in instructs):
+        kwargs["instruct"] = instructs
+    if any(dur not in (None, 0) for dur in durations):
+        kwargs["duration"] = durations
+    if any(spd is not None for spd in speeds):
+        kwargs["speed"] = speeds
+    if defaults["normalize_text"]:
+        kwargs["normalize_text"] = True
+
+    kwargs = _filter_kwargs(model, kwargs)
+    audios = model.generate(**kwargs)
+    if not isinstance(audios, (list, tuple)):
+        audios = [audios]
+    if len(audios) != len(items):
+        raise RuntimeError(
+            f"model returned {len(audios)} audios for {len(items)} inputs"
+        )
+    return [_to_wav(audio) for audio in audios]
+
+
 def ui_batch(
     jsonl_path,
+    engine,
+    batch_size,
+    batch_duration,
     num_step,
     speed,
     guidance_scale,
@@ -438,6 +667,7 @@ def ui_batch(
     normalize_text,
     save_copy,
     out_dir,
+    progress=gr.Progress(),
 ):
     if not jsonl_path:
         raise gr.Error("Please upload a .jsonl file.")
@@ -462,53 +692,105 @@ def ui_batch(
 
     workdir = Path(tempfile.mkdtemp(prefix="omnivoice_batch_"))
     log = []
-    sr = _sampling_rate()
+    sample_rate = _sampling_rate()
+    defaults = _batch_defaults(
+        num_step, speed, guidance_scale, t_shift, denoise,
+        postprocess_output, language, normalize_text,
+    )
+    total = len(rows)
+    done = 0
 
+    valid = []
     for idx, item in enumerate(rows):
-        item_id = str(item.get("id", f"sample_{idx:04d}")).replace("/", "_").replace("\\", "_")
-        text = (item.get("text") or "").strip()
-        if not text:
-            log.append(f"[{idx}] {item_id}: skipped (no text)")
-            continue
-        try:
-            vc_prompt = None
-            prompt_path = item.get("voice_prompt") or item.get("voice_prompt_file")
-            if prompt_path:
-                vc_prompt = _load_voice_prompt(prompt_path)
+        if not (item.get("text") or "").strip():
+            log.append(f"[{idx}] {_item_id(item, idx)}: skipped (no text)")
+            done += 1
+        else:
+            valid.append((idx, item))
+    if total:
+        progress((done, total), desc="preparing")
 
-            wav, elapsed = generate_wav(
-                text=text,
-                ref_audio=item.get("ref_audio"),
-                ref_text=item.get("ref_text"),
-                instruct=item.get("instruct"),
-                voice_clone_prompt=vc_prompt,
-                language=item.get("language", item.get("language_id", language)),
-                num_step=int(item.get("num_step", num_step) or num_step),
-                guidance_scale=float(item.get("guidance_scale", guidance_scale)),
-                t_shift=float(item.get("t_shift", t_shift)),
-                denoise=bool(item.get("denoise", denoise)),
-                position_temperature=float(item.get("position_temperature", 5.0)),
-                class_temperature=float(item.get("class_temperature", 0.0)),
-                layer_penalty_factor=float(item.get("layer_penalty_factor", 5.0)),
-                speed=item.get("speed", speed),
-                duration=item.get("duration"),
-                postprocess_output=bool(item.get("postprocess_output", postprocess_output)),
-                preprocess_prompt=bool(item.get("preprocess_prompt", True)),
-                pad_duration=float(item.get("pad_duration", 0.1)),
-                fade_duration=float(item.get("fade_duration", 0.1)),
-                audio_chunk_duration=float(item.get("audio_chunk_duration", 15.0)),
-                audio_chunk_threshold=float(item.get("audio_chunk_threshold", 30.0)),
-                normalize_text=bool(item.get("normalize_text", normalize_text)),
-                seed=item.get("seed"),
+    def run_sequential(pairs):
+        nonlocal done
+        for idx, item in pairs:
+            item_id = _item_id(item, idx)
+            text = (item.get("text") or "").strip()
+            if not text:
+                log.append(f"[{idx}] {item_id}: skipped (no text)")
+            else:
+                try:
+                    out_path = str(workdir / f"{item_id}.wav")
+                    wav, elapsed = _generate_one(item, defaults, out_path, sample_rate)
+                    if save_copy:
+                        _save_copy(out_path, out_dir, prefix=f"batch_{item_id}")
+                    log.append(
+                        f"[{idx}] {item_id}: ok "
+                        f"({len(wav) / sample_rate:.2f}s, {elapsed:.1f}s)"
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    log.append(f"[{idx}] {item_id}: FAILED - {exc}")
+            done += 1
+            progress((done, total), desc=f"{done}/{total} - {item_id}")
+
+    if str(engine).strip().lower().startswith("seq"):
+        run_sequential(valid)
+    else:
+        # Voice-prompt items cannot be mixed into a list-input batch.
+        prompt_pairs, batchable = [], []
+        for idx, item in valid:
+            if item.get("voice_prompt") or item.get("voice_prompt_file"):
+                prompt_pairs.append((idx, item))
+            else:
+                batchable.append((idx, item))
+
+        if prompt_pairs:
+            log.append(
+                f"ℹ️ {len(prompt_pairs)} item(s) with a voice_prompt "
+                "will run sequentially."
             )
-            out_path = str(workdir / f"{item_id}.wav")
-            _write_wav(wav, out_path, sr)
-            if save_copy:
-                _save_copy(out_path, out_dir, prefix=f"batch_{item_id}")
-            log.append(f"[{idx}] {item_id}: ok ({len(wav) / sr:.2f}s, {elapsed:.1f}s)")
-        except Exception as exc:  # noqa: BLE001
-            traceback.print_exc()
-            log.append(f"[{idx}] {item_id}: FAILED - {exc}")
+            run_sequential(prompt_pairs)
+
+        clone_pairs = [p for p in batchable if p[1].get("ref_audio")]
+        other_pairs = [p for p in batchable if not p[1].get("ref_audio")]
+
+        batches = []
+        for subset in (clone_pairs, other_pairs):
+            batches.extend(_pack_batches(subset, batch_size, batch_duration))
+
+        if batches:
+            log.append(
+                f"ℹ️ Batched engine: {len(batchable)} item(s) in {len(batches)} batch(es) "
+                f"(batch_size={int(batch_size or 0)}, batch_duration={float(batch_duration or 0)})"
+            )
+
+        for batch in batches:
+            items = [item for _, item in batch]
+            try:
+                started = time.time()
+                audios = _generate_batch(items, defaults)
+                elapsed = time.time() - started
+                for (idx, item), wav in zip(batch, audios):
+                    item_id = _item_id(item, idx)
+                    out_path = str(workdir / f"{item_id}.wav")
+                    _write_wav(wav, out_path, sample_rate)
+                    if save_copy:
+                        _save_copy(out_path, out_dir, prefix=f"batch_{item_id}")
+                    log.append(
+                        f"[{idx}] {item_id}: ok ({len(wav) / sample_rate:.2f}s, batched)"
+                    )
+                log.append(
+                    f"⚡ batch of {len(batch)} done in {elapsed:.1f}s"
+                )
+            except Exception as exc:  # noqa: BLE001
+                traceback.print_exc()
+                log.append(
+                    f"⚠️ Batch failed ({exc}); retrying {len(batch)} item(s) sequentially."
+                )
+                run_sequential(batch)
+                continue
+            done += len(batch)
+            progress((done, total), desc=f"{done}/{total}")
 
     zip_path = workdir.with_suffix(".zip")
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -517,7 +799,6 @@ def ui_batch(
 
     log.append(f"\n📦 {len(list(workdir.glob('*.wav')))} file(s) zipped.")
     return str(zip_path), "\n".join(log)
-
 
 def ui_reload(asr_model_name, asr_device):
     global _asr_model_name, _asr_device
@@ -804,6 +1085,11 @@ Fields: `id`, `text`, `ref_audio`, `ref_text`, `voice_prompt`, `instruct`, `lang
 `layer_penalty_factor`, `speed`, `duration`, `postprocess_output`, `preprocess_prompt`,
 `pad_duration`, `fade_duration`, `audio_chunk_duration`, `audio_chunk_threshold`,
 `normalize_text`, `seed`
+
+> **Batched engine** uses the list-input `model.generate()` API. Per-item `text`, `ref_audio`,
+> `ref_text`, `instruct`, `language`, `duration` and `speed` are supported. Other per-item
+> decoding overrides are ignored in batched mode — use **Sequential** for those.
+> Items with a `voice_prompt` always run sequentially.
 """
                 )
                 with gr.Row():
@@ -814,6 +1100,23 @@ Fields: `id`, `text`, `ref_audio`, `ref_text`, `voice_prompt`, `instruct`, `lang
                             file_count="single",
                             type="filepath",
                         )
+                        batch_engine = gr.Radio(
+                            ["Batched", "Sequential"],
+                            value="Batched",
+                            label="Engine",
+                            info="Batched = true list-input generation; Sequential = one item at a time.",
+                        )
+                        with gr.Row():
+                            batch_size = gr.Number(
+                                value=0,
+                                precision=0,
+                                label="batch_size (0 = pack by duration)",
+                            )
+                            batch_duration = gr.Number(
+                                value=120.0,
+                                precision=0,
+                                label="batch_duration (seconds)",
+                            )
                         batch_num_step = gr.Slider(
                             minimum=8, maximum=64, value=32, step=1, label="Default num_step"
                         )
@@ -854,7 +1157,8 @@ Fields: `id`, `text`, `ref_audio`, `ref_text`, `voice_prompt`, `instruct`, `lang
                 batch_btn.click(
                     ui_batch,
                     inputs=[
-                        batch_file, batch_num_step, batch_speed,
+                        batch_file, batch_engine, batch_size, batch_duration,
+                        batch_num_step, batch_speed,
                         batch_guidance, batch_t_shift, batch_denoise, batch_postprocess,
                         batch_language, batch_norm, batch_save, batch_out_dir,
                     ],

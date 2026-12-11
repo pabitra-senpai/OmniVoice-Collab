@@ -25,7 +25,7 @@ Zero-shot TTS with voice cloning and voice design in 600+ languages — a Gradio
 | 🧩 **LoRA adapters** | Apply a LoRA checkpoint in-memory from the UI |
 | ⚡ **FlashInfer** | Optional 2–2.9x acceleration, with CUDA-graph support |
 | 🗣️ **ASR control** | Choose the Whisper model/device used for auto-transcription |
-| 📦 **Batch** | JSONL input with per-item parameter overrides → zip of WAVs |
+| 📦 **Batch** | True batched or sequential engine, duration-aware packing, per-item overrides → zip of WAVs |
 | 💾 **Drive save** | Automatically save outputs and voice prompts to Google Drive |
 | 🌐 **Remote access** | `--share` gives a public `gradio.live` link usable from any device |
 
@@ -147,6 +147,18 @@ Optional fields: `ref_audio`, `ref_text`, `voice_prompt`, `instruct`, `language`
 `pad_duration`, `fade_duration`, `audio_chunk_duration`, `audio_chunk_threshold`,
 `normalize_text`, `seed`.
 Results are downloaded as a `.zip` containing one WAV per sample.
+
+### Batch engines
+
+- **Batched** (default) uses the list-input `model.generate()` API. Set `batch_size` for a fixed
+  number of samples per batch, or leave it at `0` and pack samples by `batch_duration` (seconds).
+  Samples are sorted longest-first, and voice-cloning / non-cloning items are batched separately.
+- **Sequential** runs one item at a time and honours every per-item override.
+
+In batched mode, per-item `text`, `ref_audio`, `ref_text`, `instruct`, `language`, `duration` and
+`speed` are supported. Other per-item decoding overrides are ignored — use Sequential for those.
+Items with a `voice_prompt` always run sequentially. If a batch fails, the app automatically
+retries its items one by one.
 
 Use `examples/sample.jsonl` to try it out.
 
