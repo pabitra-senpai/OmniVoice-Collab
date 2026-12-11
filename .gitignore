@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Gradio / app artefacts
+outputs/
+generated/
+*.wav
+*.zip
+*_Outputs/
+
+# Caches
+.cache/
+HF_HOME/
+hf_cache/

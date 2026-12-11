@@ -1,0 +1,11 @@
+# OmniVoice-Collab runtime dependencies
+#
+# NOTE: install a CUDA-enabled PyTorch FIRST (Colab already has one).
+#   pip install torch --index-url https://download.pytorch.org/whl/cu121
+# then:
+#   pip install -r requirements.txt
+
+omnivoice
+soundfile
+numpy
+gradio>=4.44,<6
