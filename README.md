@@ -1,6 +1,6 @@
 # 🎙️ OmniVoice-Collab
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/YOUR_USERNAME/OmniVoice-Collab/blob/main/OmniVoice_Colab.ipynb)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/pabitra-senpai/OmniVoice-Collab/blob/main/OmniVoice_Colab.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![OmniVoice](https://img.shields.io/badge/Powered%20by-k2--fsa%2FOmniVoice-blue)](https://github.com/k2-fsa/OmniVoice)
 
@@ -52,7 +52,7 @@ OmniVoice-Collab/
 ### উপায় ২ — GitHub থেকে সরাসরি
 1. এই ফোল্ডারটা GitHub-এ পুশ করুন (নিচে দেখুন)।
 2. ব্রাউজারে খুলুন:
-   `https://colab.research.google.com/github/YOUR_USERNAME/OmniVoice-Collab/blob/main/OmniVoice_Colab.ipynb`
+   `https://colab.research.google.com/github/pabitra-senpai/OmniVoice-Collab/blob/main/OmniVoice_Colab.ipynb`
 3. উপরের মতো GPU সিলেক্ট করে সেল চালান।
 
 ### GitHub-এ পাবলিশ
@@ -63,10 +63,10 @@ git add .
 git commit -m "OmniVoice Colab studio"
 gh repo create OmniVoice-Collab --public --source=. --push
 # অথবা GitHub-এ নতুন repo বানিয়ে:
-# git remote add origin https://github.com/YOUR_USERNAME/OmniVoice-Collab.git
+# git remote add origin https://github.com/pabitra-senpai/OmniVoice-Collab.git
 # git branch -M main && git push -u origin main
 ```
-এরপর README-র ব্যাজে `YOUR_USERNAME` বদলে দিলেই "Open in Colab" বাটন কাজ করবে।
+README-র "Open in Colab" ব্যাজ ইতিমধ্যেই `pabitra-senpai` ইউজারনেমে সেট করা আছে।
 
 ---
 
