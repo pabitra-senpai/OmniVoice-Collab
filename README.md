@@ -20,7 +20,7 @@ Zero-shot TTS with voice cloning and voice design in 600+ languages — a Gradio
 | ⏱️ **Duration / speed** | `speed`, fixed `duration`, plus `seed` and text normalization |
 | 🧹 **Pre / post processing** | `postprocess_output`, `preprocess_prompt`, `pad_duration`, `fade_duration` |
 | 📚 **Long-form generation** | `audio_chunk_duration` / `audio_chunk_threshold` |
-| 🌍 **Language selection** | Language name or code (`English`, `Bengali`, `en`, ...) |
+| 🌍 **Language selection** | Official 646-language dropdown (search by name) or any language code (`en`, `bn`, `zh`, ...) |
 | 🖥️ **Device / dtype / checkpoint** | Choose `cuda:N`, `cpu`, `mps`, `xpu`, `fp16`/`bf16`/`fp32`, and any HF id or local checkpoint |
 | ♻️ **Voice prompt reuse** | `create_voice_clone_prompt` → save/load `.pt` across sessions |
 | 🧩 **LoRA adapters** | Apply a LoRA checkpoint in-memory from the UI |
@@ -38,6 +38,8 @@ Zero-shot TTS with voice cloning and voice design in 600+ languages — a Gradio
 OmniVoice-Collab/
 ├── OmniVoice_Colab.ipynb   # ⭐ Colab notebook (self-contained — app.py is embedded)
 ├── app.py                  # Gradio app (also runs locally / on a server)
+├── data/
+│   └── lang_id_name_map.tsv # Official OmniVoice language list (646 languages)
 ├── requirements.txt
 ├── examples/
 │   └── sample.jsonl        # Example batch input
@@ -65,6 +67,10 @@ Every generation parameter from `OmniVoiceGenerationConfig` is exposed in the **
 The Single tab also has a **Voice design builder**: pick gender, age, pitch, style (whisper), an
 English accent, or a Chinese dialect and click **Apply to instruction** to compose the `instruct`
 string. English accents only affect English speech; Chinese dialects only affect Chinese speech.
+
+The **Language** field is populated from the official `data/lang_id_name_map.tsv` (646 languages),
+is searchable, and also accepts custom language codes. If the TSV is unavailable, the app falls
+back to a built-in list of common languages.
 
 The **Engine / System** tab also provides:
 

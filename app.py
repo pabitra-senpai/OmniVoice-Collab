@@ -105,6 +105,70 @@ DESIGN_DIALECTS = [
     "东北话",
 ]
 
+LANG_MAP_URL = (
+    "https://raw.githubusercontent.com/k2-fsa/OmniVoice/master/docs/lang_id_name_map.tsv"
+)
+FALLBACK_LANGUAGES = [
+    "Arabic", "Bengali", "Burmese", "Catalan", "Chinese", "Czech", "Danish",
+    "Dutch", "English", "Filipino", "Finnish", "French", "German", "Greek",
+    "Gujarati", "Hebrew", "Hindi", "Hungarian", "Indonesian", "Italian",
+    "Japanese", "Khmer", "Korean", "Lao", "Malay", "Marathi", "Nepali",
+    "Norwegian", "Persian", "Polish", "Portuguese", "Punjabi", "Romanian",
+    "Russian", "Sinhala", "Spanish", "Swahili", "Swedish", "Tamil", "Telugu",
+    "Thai", "Turkish", "Ukrainian", "Urdu", "Vietnamese",
+]
+
+
+def _parse_language_tsv(text: str) -> list[str]:
+    names = set()
+    for line in text.splitlines():
+        columns = line.split("\t")
+        if len(columns) < 2:
+            continue
+        language_id, language_name = columns[0].strip(), columns[1].strip()
+        if language_name and language_id != "language_id":
+            names.add(language_name)
+    return sorted(names, key=str.casefold)
+
+
+def _load_languages() -> list[str]:
+    """Load the official OmniVoice language list (600+), with offline fallback."""
+    here = Path(__file__).resolve().parent
+    candidates = [
+        here / "data" / "lang_id_name_map.tsv",
+        Path.cwd() / "data" / "lang_id_name_map.tsv",
+        Path("/content/data/lang_id_name_map.tsv"),
+        Path(tempfile.gettempdir()) / "omnivoice_lang_id_name_map.tsv",
+    ]
+    for path in candidates:
+        try:
+            names = _parse_language_tsv(path.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        if names:
+            return names
+
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen(LANG_MAP_URL, timeout=5) as response:
+            text = response.read().decode("utf-8")
+        names = _parse_language_tsv(text)
+        if names:
+            try:
+                cache = Path(tempfile.gettempdir()) / "omnivoice_lang_id_name_map.tsv"
+                cache.write_text(text, encoding="utf-8")
+            except OSError:
+                pass
+            return names
+    except Exception:
+        pass
+
+    return list(FALLBACK_LANGUAGES)
+
+
+LANGUAGES = _load_languages()
+
 
 # --------------------------------------------------------------------------- #
 # Model handling
@@ -1028,9 +1092,15 @@ def build_demo() -> gr.Blocks:
                             value="Voice Cloning",
                             label="Mode",
                         )
-                        language = gr.Textbox(
+                        language = gr.Dropdown(
+                            choices=LANGUAGES,
+                            value=None,
                             label="Language (optional)",
-                            placeholder="e.g. English, Bengali, en, zh — leave blank for auto",
+                            allow_custom_value=True,
+                            info=(
+                                f"{len(LANGUAGES)} languages available. Search by name, "
+                                "or type a code such as en / bn / zh."
+                            ),
                         )
                         text = gr.Textbox(
                             label="Text to speak",
@@ -1321,9 +1391,11 @@ Fields: `id`, `text`, `ref_audio`, `ref_text`, `voice_prompt`, `instruct`, `lang
                             minimum=0.5, maximum=2.0, value=1.0, step=0.05,
                             label="Default speed",
                         )
-                        batch_language = gr.Textbox(
+                        batch_language = gr.Dropdown(
+                            choices=LANGUAGES,
+                            value=None,
                             label="Default language (optional)",
-                            placeholder="English / en / ...",
+                            allow_custom_value=True,
                         )
                         batch_norm = gr.Checkbox(value=False, label="Normalize text")
                         with gr.Accordion("🧠 Advanced defaults", open=False):
