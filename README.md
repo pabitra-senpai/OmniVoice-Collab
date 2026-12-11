@@ -14,7 +14,7 @@ Zero-shot TTS with voice cloning and voice design in 600+ languages — a Gradio
 | Feature | Description |
 | --- | --- |
 | 🎤 **Voice Cloning** | Clone from a 3–10 second reference clip, or reuse a saved `.pt` voice prompt; optionally combine with `instruct` for stable accent/dialect |
-| 🎭 **Voice Design** | Describe a voice without audio: `female, low pitch, british accent` |
+| 🎭 **Voice Design** | Describe a voice without audio, or use the guided builder (gender, age, pitch, whisper, 10 English accents, 12 Chinese dialects) |
 | 🤖 **Auto Voice** | Let the model pick a voice on its own |
 | 🎛️ **Full decoding control** | `num_step`, `guidance_scale`, `t_shift`, `denoise`, `position_temperature`, `class_temperature`, `layer_penalty_factor` |
 | ⏱️ **Duration / speed** | `speed`, fixed `duration`, plus `seed` and text normalization |
@@ -61,6 +61,10 @@ Every generation parameter from `OmniVoiceGenerationConfig` is exposed in the **
 | Pre/post | `preprocess_prompt`, `postprocess_output`, `pad_duration`, `fade_duration` |
 | Long-form | `audio_chunk_duration`, `audio_chunk_threshold` |
 | Other | `language`, `normalize_text`, `seed` |
+
+The Single tab also has a **Voice design builder**: pick gender, age, pitch, style (whisper), an
+English accent, or a Chinese dialect and click **Apply to instruction** to compose the `instruct`
+string. English accents only affect English speech; Chinese dialects only affect Chinese speech.
 
 The **Engine / System** tab also provides:
 

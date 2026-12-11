@@ -68,6 +68,43 @@ MODE_KEYS = {
     "Auto Voice": "auto",
 }
 
+DESIGN_GENDERS = ["male", "female"]
+DESIGN_AGES = ["child", "teenager", "young adult", "middle-aged", "elderly"]
+DESIGN_PITCHES = [
+    "very low pitch",
+    "low pitch",
+    "moderate pitch",
+    "high pitch",
+    "very high pitch",
+]
+DESIGN_STYLES = ["whisper"]
+DESIGN_ACCENTS = [
+    "american accent",
+    "british accent",
+    "australian accent",
+    "canadian accent",
+    "indian accent",
+    "chinese accent",
+    "korean accent",
+    "japanese accent",
+    "portuguese accent",
+    "russian accent",
+]
+DESIGN_DIALECTS = [
+    "河南话",
+    "陕西话",
+    "四川话",
+    "贵州话",
+    "云南话",
+    "桂林话",
+    "济南话",
+    "石家庄话",
+    "甘肃话",
+    "宁夏话",
+    "青岛话",
+    "东北话",
+]
+
 
 # --------------------------------------------------------------------------- #
 # Model handling
@@ -942,6 +979,23 @@ def ui_enable_flashinfer(use_cuda_graph):
         raise gr.Error(f"Could not enable FlashInfer: {exc}") from exc
 
 
+def build_design_instruct(gender, age, pitch, style, accent, dialect) -> str:
+    """Compose an OmniVoice `instruct` string from guided attributes."""
+    parts = []
+    for value in (gender, age, pitch, style, accent, dialect):
+        if value and str(value).strip().lower() != "any":
+            parts.append(str(value).strip())
+    return ", ".join(parts)
+
+
+def ui_apply_instruct(value) -> str:
+    return (value or "").strip()
+
+
+def ui_clear_instruct():
+    return ("", "", *[gr.update(value="Any") for _ in range(6)])
+
+
 def ui_mode(mode):
     return (
         gr.update(visible=mode == "Voice Cloning"),
@@ -991,6 +1045,40 @@ def build_demo() -> gr.Blocks:
                                 "combining it with reference audio improves accent/dialect stability."
                             ),
                         )
+
+                        with gr.Accordion("🎨 Voice design builder", open=False):
+                            gr.Markdown(
+                                "Pick attributes to compose the instruction. English accents apply "
+                                "to English speech; Chinese dialects apply to Chinese speech. "
+                                "Only one attribute per category is allowed."
+                            )
+                            with gr.Row():
+                                design_gender = gr.Dropdown(
+                                    ["Any"] + DESIGN_GENDERS, value="Any", label="Gender"
+                                )
+                                design_age = gr.Dropdown(
+                                    ["Any"] + DESIGN_AGES, value="Any", label="Age"
+                                )
+                                design_pitch = gr.Dropdown(
+                                    ["Any"] + DESIGN_PITCHES, value="Any", label="Pitch"
+                                )
+                            with gr.Row():
+                                design_style = gr.Dropdown(
+                                    ["Any"] + DESIGN_STYLES, value="Any", label="Style"
+                                )
+                                design_accent = gr.Dropdown(
+                                    ["Any"] + DESIGN_ACCENTS, value="Any", label="English accent"
+                                )
+                                design_dialect = gr.Dropdown(
+                                    ["Any"] + DESIGN_DIALECTS, value="Any", label="Chinese dialect"
+                                )
+                            design_preview = gr.Textbox(
+                                label="Preview", interactive=False,
+                                placeholder="Select attributes above to build an instruction...",
+                            )
+                            with gr.Row():
+                                design_apply = gr.Button("✅ Apply to instruction")
+                                design_clear = gr.Button("Clear")
 
                         with gr.Group(visible=True) as clone_group:
                             ref_audio = gr.Audio(
@@ -1128,6 +1216,30 @@ def build_demo() -> gr.Blocks:
                     ui_mode,
                     inputs=mode,
                     outputs=[clone_group, design_group, auto_group],
+                )
+
+                design_inputs = [
+                    design_gender, design_age, design_pitch,
+                    design_style, design_accent, design_dialect,
+                ]
+                for component in design_inputs:
+                    component.change(
+                        build_design_instruct,
+                        inputs=design_inputs,
+                        outputs=design_preview,
+                    )
+                design_apply.click(
+                    ui_apply_instruct,
+                    inputs=design_preview,
+                    outputs=instruct,
+                )
+                design_clear.click(
+                    ui_clear_instruct,
+                    outputs=[
+                        instruct, design_preview,
+                        design_gender, design_age, design_pitch,
+                        design_style, design_accent, design_dialect,
+                    ],
                 )
 
                 save_prompt_btn.click(
