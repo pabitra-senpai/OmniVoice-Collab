@@ -24,7 +24,7 @@ Zero-shot TTS with voice cloning and voice design in 600+ languages — a Gradio
 | 🗣️ **Non-verbal & pronunciation** | Quick-insert `[laughter]` and 12 other tags, pinyin tone overrides, CMU phoneme overrides, plus inline validation |
 | 🖥️ **Device / dtype / checkpoint** | Choose `cuda:N`, `cpu`, `mps`, `xpu`, `fp16`/`bf16`/`fp32`, and any HF id or local checkpoint |
 | ♻️ **Voice prompt reuse** | `create_voice_clone_prompt` → save/load `.pt` across sessions |
-| 🧩 **LoRA adapters** | Apply a LoRA checkpoint in-memory from the UI |
+| 🧩 **LoRA adapters** | Apply a LoRA checkpoint in-memory, or merge it into a standalone checkpoint (`omnivoice-merge-lora`) |
 | ⚡ **FlashInfer** | Optional 2–2.9x acceleration, with CUDA-graph support |
 | 🗣️ **ASR control** | Choose the Whisper model/device used for auto-transcription |
 | 📦 **Batch** | True batched or sequential engine, duration-aware packing, per-item overrides → zip of WAVs |
@@ -98,12 +98,27 @@ The **Output format** accordion in the Single tab controls:
 MP3 uses libsndfile's MP3 support when available; otherwise the app falls back to `ffmpeg`. If neither
 is available, choose WAV, FLAC or OGG. Batch output is always a zip of WAV files.
 
+### 🧬 Merging a LoRA adapter
+
+The **Engine / System** tab can merge a LoRA adapter into a standalone checkpoint:
+
+1. Set **Base model** to the checkpoint the adapter was trained from.
+2. Set **LoRA adapter directory** to the folder containing `adapter_config.json`.
+3. Set **Output directory** (for example on Google Drive) and click **Merge and save**.
+
+The result is a normal HuggingFace checkpoint (`config.json`, `model.safetensors`, tokenizer,
+`audio_tokenizer`, `chat_template.jinja`) that loads with `from_pretrained()` or `--model`. Merging
+uses fp32 and unloads the current model to free memory; the model reloads on the next generation.
+Requires `pip install "omnivoice[lora]"`.
+
 The **Engine / System** tab also provides:
 
 - **Model / device / dtype** — load any HF id or local checkpoint on `cuda:N`, `cpu`, `mps` or `xpu`, in `fp16` / `bf16` / `fp32`.
 - **Reusable voice prompts** — create a `.pt` from a reference clip and load it later (`create_voice_clone_prompt` / `VoiceClonePrompt.load`).
 - **Whisper ASR** — set `asr_model_name` / `asr_device` and reload.
 - **LoRA** — apply an adapter with `load_lora_adapter`.
+- **Merge LoRA** — merge an adapter into the base model and save a standalone checkpoint that loads
+  without PEFT, identical to `omnivoice-merge-lora`. Requires `pip install "omnivoice[lora]"`.
 - **FlashInfer** — enable accelerated kernels and optional CUDA graphs.
 
 If your installed OmniVoice version does not support a particular keyword, the app automatically drops it and shows a warning instead of crashing.

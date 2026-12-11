@@ -1131,6 +1131,109 @@ def ui_apply_lora(lora_path):
         raise gr.Error(f"Could not apply the LoRA adapter: {exc}") from exc
 
 
+def ui_merge_lora(base_model, lora_adapter, output_dir):
+    """Merge a LoRA adapter into the base model and save a standalone checkpoint."""
+    global _model, _model_device, _model_dtype
+    base_model = (base_model or "").strip()
+    lora_adapter = (lora_adapter or "").strip()
+    output_dir = (output_dir or "").strip()
+    if not base_model or not lora_adapter or not output_dir:
+        raise gr.Error("Base model, LoRA adapter and output directory are all required.")
+
+    try:
+        import torch
+        from transformers import AutoTokenizer
+
+        from omnivoice.models.omnivoice import OmniVoice
+        from omnivoice.utils.lora import load_lora_adapter
+    except Exception as exc:  # noqa: BLE001
+        raise gr.Error(
+            "Merging a LoRA adapter needs the `peft` and `transformers` extras. "
+            'Install with: pip install "omnivoice[lora]"'
+        ) from exc
+
+    try:
+        from omnivoice.models.omnivoice import _resolve_model_path
+    except Exception:  # noqa: BLE001
+        _resolve_model_path = None
+
+    # Free the in-memory inference model so the merge has room to work.
+    _model = None
+    _model_device = None
+    _model_dtype = None
+    gc.collect()
+    try:
+        torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+    def _load_base():
+        try:
+            return OmniVoice.from_pretrained(base_model, train=True, dtype=torch.float32)
+        except TypeError:
+            try:
+                return OmniVoice.from_pretrained(base_model, dtype=torch.float32)
+            except TypeError:
+                return OmniVoice.from_pretrained(base_model)
+
+    try:
+        model = _load_base()
+        merged = load_lora_adapter(model, lora_adapter, merge=True)
+        os.makedirs(output_dir, exist_ok=True)
+        merged.save_pretrained(output_dir)
+
+        # Prefer the tokenizer saved with the adapter (it may contain new tokens).
+        tokenizer_source = (
+            lora_adapter
+            if os.path.exists(os.path.join(lora_adapter, "tokenizer_config.json"))
+            else base_model
+        )
+        AutoTokenizer.from_pretrained(tokenizer_source).save_pretrained(output_dir)
+
+        # Copy deployment files that are not part of the model state dict.
+        if _resolve_model_path is not None:
+            resolved_base = str(_resolve_model_path(base_model))
+            for name in ("audio_tokenizer", "chat_template.jinja"):
+                src = os.path.join(resolved_base, name)
+                dst = os.path.join(output_dir, name)
+                if os.path.exists(src) and not os.path.exists(dst):
+                    if os.path.isdir(src):
+                        shutil.copytree(src, dst)
+                    else:
+                        shutil.copy2(src, dst)
+    except Exception as exc:  # noqa: BLE001
+        traceback.print_exc()
+        raise gr.Error(f"LoRA merge failed: {exc}") from exc
+
+    files, total = [], 0
+    for root, _dirs, names in os.walk(output_dir):
+        for name in names:
+            path = os.path.join(root, name)
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                size = 0
+            total += size
+            files.append((os.path.relpath(path, output_dir), size))
+
+    lines = [
+        "✅ LoRA merged into a standalone OmniVoice checkpoint.",
+        f"📁 Output : {output_dir}",
+        f"📦 Files  : {len(files)} ({total / 1e6:.1f} MB)",
+        "",
+        "The current in-memory model was unloaded to free memory;",
+        "it will reload automatically on the next generation.",
+        "",
+        "Load the merged model with the field above, or run:",
+        f"python app.py --model {output_dir}",
+    ]
+    for name, size in sorted(files)[:10]:
+        lines.append(f"  - {name} ({size / 1e6:.1f} MB)")
+    if len(files) > 10:
+        lines.append(f"  ... and {len(files) - 10} more file(s)")
+    return "\n".join(lines), gr.update(value=output_dir)
+
+
 def ui_enable_flashinfer(use_cuda_graph):
     try:
         import torch
@@ -1726,6 +1829,30 @@ Fields: `id`, `text`, `ref_audio`, `ref_text`, `voice_prompt`, `instruct`, `lang
                     )
                     lora_btn = gr.Button("Apply LoRA adapter")
 
+                with gr.Accordion("🧬 Merge LoRA into a checkpoint", open=False):
+                    gr.Markdown(
+                        "Merge a LoRA adapter into its base model and save a standalone "
+                        "HuggingFace checkpoint that loads without PEFT. Requires "
+                        '`pip install "omnivoice[lora]"`. The current model is unloaded first '
+                        "to free memory, and reloads automatically on the next generation."
+                    )
+                    merge_base = gr.Textbox(
+                        label="Base model (the adapter's init_from_checkpoint)",
+                        value=MODEL_ID,
+                    )
+                    merge_adapter = gr.Textbox(
+                        label="LoRA adapter directory",
+                        placeholder="/content/drive/MyDrive/lora_checkpoint",
+                    )
+                    merge_out = gr.Textbox(
+                        label="Output directory",
+                        value="/content/drive/MyDrive/OmniVoice_Merged",
+                    )
+                    merge_btn = gr.Button("🧬 Merge and save")
+                    merge_status = gr.Textbox(
+                        label="Merge status", lines=10, interactive=False
+                    )
+
                 with gr.Accordion("⚡ FlashInfer acceleration", open=False):
                     gr.Markdown(
                         "Requires `flashinfer-python` and a CUDA GPU. "
@@ -1742,6 +1869,11 @@ Fields: `id`, `text`, `ref_audio`, `ref_text`, `voice_prompt`, `instruct`, `lang
                     outputs=[info],
                 )
                 lora_btn.click(ui_apply_lora, inputs=[lora_path], outputs=[adv_status])
+                merge_btn.click(
+                    ui_merge_lora,
+                    inputs=[merge_base, merge_adapter, merge_out],
+                    outputs=[merge_status, model_id_box],
+                )
                 fi_btn.click(ui_enable_flashinfer, inputs=[fi_cuda_graph], outputs=[adv_status])
 
                 gr.Markdown(
