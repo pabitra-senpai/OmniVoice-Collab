@@ -28,6 +28,7 @@ Zero-shot TTS with voice cloning and voice design in 600+ languages — a Gradio
 | ⚡ **FlashInfer** | Optional 2–2.9x acceleration, with CUDA-graph support |
 | 🗣️ **ASR control** | Choose the Whisper model/device used for auto-transcription |
 | 📦 **Batch** | True batched or sequential engine, duration-aware packing, per-item overrides → zip of WAVs |
+| 🎚️ **Output format** | WAV / MP3 / FLAC / OGG, selectable sample rate (16–48 kHz), custom filename prefix |
 | 💾 **Drive save** | Automatically save outputs and voice prompts to Google Drive |
 | 🌐 **Remote access** | `--share` gives a public `gradio.live` link usable from any device |
 
@@ -84,6 +85,18 @@ The **Pronunciation / non-verbal helper** in the Single tab appends inline contr
   `打ZHE2`.
 - **English CMU phonemes** — enter uppercase phonemes; the helper wraps them as `[B EY1 S]`.
 - **Validate text** — flags unknown tags and counts valid tags / pinyin annotations.
+
+### 🎚️ Output format
+
+The **Output format** accordion in the Single tab controls:
+
+- **Format** — `wav`, `mp3`, `flac` or `ogg`.
+- **Sample rate** — `24000` (native), or `16000`, `22050`, `32000`, `44100`, `48000` Hz. Resampling uses
+  SciPy when available and a NumPy fallback otherwise.
+- **Filename prefix** — the stem used for the generated file (sanitized automatically).
+
+MP3 uses libsndfile's MP3 support when available; otherwise the app falls back to `ffmpeg`. If neither
+is available, choose WAV, FLAC or OGG. Batch output is always a zip of WAV files.
 
 The **Engine / System** tab also provides:
 

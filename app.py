@@ -188,6 +188,9 @@ NONVERBAL_TAGS = [
 ]
 _NONVERBAL_SET = {tag.strip("[]") for tag in NONVERBAL_TAGS}
 
+OUTPUT_FORMATS = ["wav", "mp3", "flac", "ogg"]
+OUTPUT_SAMPLE_RATES = [24000, 16000, 22050, 32000, 44100, 48000]
+
 
 # --------------------------------------------------------------------------- #
 # Model handling
@@ -488,6 +491,84 @@ def _write_wav(wav: np.ndarray, path: str, sample_rate: int | None = None) -> st
     return path
 
 
+def _safe_filename(name) -> str:
+    """Turn a user-supplied prefix into a safe file name stem."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", (name or "").strip()).strip("._")
+    return cleaned[:80]
+
+
+def _resample(wav, src_sr: int, dst_sr: int):
+    """Resample audio from src_sr to dst_sr (scipy if available, else numpy)."""
+    src_sr, dst_sr = int(src_sr), int(dst_sr)
+    if src_sr == dst_sr or len(wav) == 0:
+        return wav
+    try:
+        from math import gcd
+
+        from scipy.signal import resample_poly
+
+        step = gcd(src_sr, dst_sr)
+        return np.asarray(
+            resample_poly(wav, dst_sr // step, src_sr // step), dtype=np.float32
+        )
+    except Exception:
+        pass
+
+    count = max(1, int(round(len(wav) * dst_sr / src_sr)))
+    if count == len(wav):
+        return wav
+    out = []
+    for i in range(count):
+        pos = i * (len(wav) - 1) / max(count - 1, 1)
+        lo = int(pos)
+        hi = min(lo + 1, len(wav) - 1)
+        frac = pos - lo
+        out.append(float(wav[lo]) * (1.0 - frac) + float(wav[hi]) * frac)
+    return np.asarray(out, dtype=np.float32)
+
+
+def _write_audio(wav, path: str, sample_rate: int, fmt: str) -> str:
+    """Write audio in the requested format (WAV / MP3 / FLAC / OGG)."""
+    fmt = (fmt or "wav").lower()
+    if fmt == "wav":
+        sf.write(path, wav, sample_rate, subtype="PCM_16")
+    elif fmt == "flac":
+        sf.write(path, wav, sample_rate, format="FLAC")
+    elif fmt == "ogg":
+        sf.write(path, wav, sample_rate, format="OGG", subtype="VORBIS")
+    elif fmt == "mp3":
+        try:
+            sf.write(path, wav, sample_rate, format="MP3")
+        except Exception:
+            import subprocess
+
+            fd, tmp = tempfile.mkstemp(suffix=".wav")
+            os.close(fd)
+            try:
+                sf.write(tmp, wav, sample_rate, subtype="PCM_16")
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-loglevel", "error", "-i", tmp,
+                        "-codec:a", "libmp3lame", "-q:a", "2", path,
+                    ],
+                    check=True,
+                    capture_output=True,
+                )
+            except FileNotFoundError:
+                raise RuntimeError(
+                    "MP3 export needs soundfile >= 0.12 with MP3 support, or ffmpeg. "
+                    "Install ffmpeg or choose WAV/FLAC/OGG."
+                ) from None
+            finally:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+    else:
+        raise ValueError(f"Unsupported output format: {fmt}")
+    return path
+
+
 def _save_copy(src: str, out_dir: str, prefix: str = "omnivoice") -> str | None:
     """Copy a generated file to a user directory (e.g. Google Drive)."""
     out_dir = (out_dir or "").strip()
@@ -531,6 +612,9 @@ def ui_generate(
     seed,
     save_copy,
     out_dir,
+    output_format,
+    output_sample_rate,
+    filename_prefix,
 ):
     mode_key = MODE_KEYS.get(mode, "auto")
     vc_prompt = None
@@ -578,17 +662,28 @@ def ui_generate(
         traceback.print_exc()
         raise gr.Error(f"Generation failed: {exc}") from exc
 
-    fd, out_path = tempfile.mkstemp(prefix="omnivoice_", suffix=".wav")
-    os.close(fd)
     sr = _sampling_rate()
-    _write_wav(wav, out_path, sr)
+    fmt = (output_format or "wav").lower()
+    if fmt not in OUTPUT_FORMATS:
+        raise gr.Error(f"Unsupported output format: {fmt}")
+    target_sr = int(output_sample_rate or sr)
+    out_wav = _resample(wav, sr, target_sr)
+    stem = _safe_filename(filename_prefix) or "omnivoice"
+    fd, out_path = tempfile.mkstemp(prefix=f"{stem}_", suffix=f".{fmt}")
+    os.close(fd)
+    try:
+        _write_audio(out_wav, out_path, target_sr, fmt)
+    except Exception as exc:  # noqa: BLE001
+        traceback.print_exc()
+        raise gr.Error(f"Could not write {fmt.upper()}: {exc}") from exc
 
-    audio_sec = len(wav) / sr
+    audio_sec = len(out_wav) / target_sr
     rtf = elapsed / audio_sec if audio_sec > 0 else 0.0
     lines = [
         "✅ Generation completed",
         f"⏱️ Generation time : {elapsed:.2f}s",
         f"🔊 Audio length     : {audio_sec:.2f}s",
+        f"🎚️ Format / rate    : {fmt.upper()} @ {target_sr} Hz",
         f"⚡ RTF              : {rtf:.3f}",
     ]
     if LAST_SKIPPED:
@@ -1377,6 +1472,25 @@ def build_demo() -> gr.Blocks:
                                     label="audio_chunk_threshold",
                                 )
 
+                        with gr.Accordion("🎚️ Output format", open=False):
+                            with gr.Row():
+                                output_format = gr.Dropdown(
+                                    OUTPUT_FORMATS,
+                                    value="wav",
+                                    label="Format",
+                                )
+                                output_sample_rate = gr.Dropdown(
+                                    OUTPUT_SAMPLE_RATES,
+                                    value=24000,
+                                    label="Sample rate (Hz)",
+                                    info="24000 = native model rate",
+                                )
+                            filename_prefix = gr.Textbox(
+                                value="omnivoice",
+                                label="Filename prefix",
+                                placeholder="omnivoice",
+                            )
+
                         with gr.Accordion("💾 Save a copy (Drive / local)", open=False):
                             save_copy = gr.Checkbox(
                                 value=False, label="Save a copy of each output"
@@ -1392,7 +1506,7 @@ def build_demo() -> gr.Blocks:
                         out_audio = gr.Audio(
                             label="Generated audio", type="filepath", interactive=False
                         )
-                        out_file = gr.File(label="⬇️ Download WAV")
+                        out_file = gr.File(label="⬇️ Download audio")
                         status = gr.Textbox(label="Status", lines=7, interactive=False)
 
                 mode.change(
@@ -1465,6 +1579,7 @@ def build_demo() -> gr.Blocks:
                         audio_chunk_duration, audio_chunk_threshold,
                         normalize_text, seed,
                         save_copy, out_dir,
+                        output_format, output_sample_rate, filename_prefix,
                     ],
                     outputs=[out_audio, out_file, status],
                 )
