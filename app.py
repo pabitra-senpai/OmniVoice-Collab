@@ -105,6 +105,25 @@ DESIGN_DIALECTS = [
     "青岛话",
     "东北话",
 ]
+# English translations are display-only. The Chinese value is what OmniVoice
+# expects, so it is still sent to the model unchanged.
+DESIGN_DIALECT_EN = {
+    "河南话": "Henan dialect",
+    "陕西话": "Shaanxi dialect",
+    "四川话": "Sichuan dialect",
+    "贵州话": "Guizhou dialect",
+    "云南话": "Yunnan dialect",
+    "桂林话": "Guilin dialect",
+    "济南话": "Jinan dialect",
+    "石家庄话": "Shijiazhuang dialect",
+    "甘肃话": "Gansu dialect",
+    "宁夏话": "Ningxia dialect",
+    "青岛话": "Qingdao dialect",
+    "东北话": "Northeastern Mandarin",
+}
+DIALECT_CHOICES = ["Any"] + [
+    (f"{name} ({DESIGN_DIALECT_EN[name]})", name) for name in DESIGN_DIALECTS
+]
 
 LANG_MAP_URL = (
     "https://raw.githubusercontent.com/k2-fsa/OmniVoice/master/docs/lang_id_name_map.tsv"
@@ -1416,8 +1435,13 @@ def build_demo() -> gr.Blocks:
                                     ["Any"] + DESIGN_ACCENTS, value="Any", label="English accent"
                                 )
                                 design_dialect = gr.Dropdown(
-                                    ["Any"] + DESIGN_DIALECTS, value="Any", label="Chinese dialect"
+                                    DIALECT_CHOICES, value="Any", label="Chinese dialect"
                                 )
+                            gr.Markdown(
+                                "Chinese dialect names are shown with English translations. "
+                                "The original Chinese value is still sent to OmniVoice, so "
+                                "generation is unchanged."
+                            )
                             design_preview = gr.Textbox(
                                 label="Preview", interactive=False,
                                 placeholder="Select attributes above to build an instruction...",
@@ -1439,16 +1463,25 @@ def build_demo() -> gr.Blocks:
                                 )
                                 tag_insert = gr.Button("➕ Insert tag")
                             gr.Markdown(
-                                "**Chinese pinyin** — the characters and pinyin with a tone number "
-                                "are joined together, e.g. `打ZHE2`.\n\n"
-                                "**English CMU** — uppercase phonemes in brackets, e.g. `[B EY1 S]`."
+                                "**Chinese pinyin** — write the Chinese character(s) first, then "
+                                "pinyin with a tone number (1–5), with no space between them. "
+                                "The helper inserts them exactly as typed.\n\n"
+                                "Example: `打ZHE2` = the Chinese character `打` + pinyin `ZHE2` "
+                                "(tone 2).\n\n"
+                                "**English CMU** — uppercase phonemes in brackets. "
+                                "Example: `[B EY1 S]` = \"base\".\n\n"
+                                "> Chinese characters and pinyin stay in their original form "
+                                "because OmniVoice expects them; the English text only explains "
+                                "the format."
                             )
                             with gr.Row():
                                 pinyin_chars = gr.Textbox(
-                                    label="Chinese character(s)", placeholder="e.g. 打"
+                                    label="Chinese character(s)",
+                                    placeholder="e.g. 打 (a Chinese character)",
                                 )
                                 pinyin_tones = gr.Textbox(
-                                    label="Pinyin + tone number", placeholder="e.g. ZHE2"
+                                    label="Pinyin + tone number",
+                                    placeholder="e.g. ZHE2 (tone 2)",
                                 )
                                 pinyin_insert = gr.Button("➕ Insert pinyin")
                             with gr.Row():

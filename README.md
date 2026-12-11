@@ -14,14 +14,14 @@ Zero-shot TTS with voice cloning and voice design in 600+ languages — a Gradio
 | Feature | Description |
 | --- | --- |
 | 🎤 **Voice Cloning** | Clone from a 3–10 second reference clip, or reuse a saved `.pt` voice prompt; optionally combine with `instruct` for stable accent/dialect |
-| 🎭 **Voice Design** | Describe a voice without audio, or use the guided builder (gender, age, pitch, whisper, 10 English accents, 12 Chinese dialects) |
+| 🎭 **Voice Design** | Describe a voice without audio, or use the guided builder (gender, age, pitch, whisper, 10 English accents, 12 Chinese dialects with English translations) |
 | 🤖 **Auto Voice** | Let the model pick a voice on its own |
 | 🎛️ **Full decoding control** | `num_step`, `guidance_scale`, `t_shift`, `denoise`, `position_temperature`, `class_temperature`, `layer_penalty_factor` |
 | ⏱️ **Duration / speed** | `speed`, fixed `duration`, plus `seed` and text normalization |
 | 🧹 **Pre / post processing** | `postprocess_output`, `preprocess_prompt`, `pad_duration`, `fade_duration` |
 | 📚 **Long-form generation** | `audio_chunk_duration` / `audio_chunk_threshold` |
 | 🌍 **Language selection** | Official 646-language dropdown (search by name) or any language code (`en`, `bn`, `zh`, ...) |
-| 🗣️ **Non-verbal & pronunciation** | Quick-insert `[laughter]` and 12 other tags, pinyin tone overrides, CMU phoneme overrides, plus inline validation |
+| 🗣️ **Non-verbal & pronunciation** | Quick-insert `[laughter]` and 12 other tags, pinyin tone overrides (with English format help and examples), CMU phoneme overrides, plus inline validation |
 | 🖥️ **Device / dtype / checkpoint** | Choose `cuda:N`, `cpu`, `mps`, `xpu`, `fp16`/`bf16`/`fp32`, and any HF id or local checkpoint |
 | ♻️ **Voice prompt reuse** | `create_voice_clone_prompt` → save/load `.pt` across sessions |
 | 🧩 **LoRA adapters** | Apply a LoRA checkpoint in-memory, or merge it into a standalone checkpoint (`omnivoice-merge-lora`) |
