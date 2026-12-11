@@ -13,7 +13,7 @@ Zero-shot TTS with voice cloning and voice design in 600+ languages — a Gradio
 
 | Feature | Description |
 | --- | --- |
-| 🎤 **Voice Cloning** | Clone from a 3–10 second reference clip, or reuse a saved `.pt` voice prompt |
+| 🎤 **Voice Cloning** | Clone from a 3–10 second reference clip, or reuse a saved `.pt` voice prompt; optionally combine with `instruct` for stable accent/dialect |
 | 🎭 **Voice Design** | Describe a voice without audio: `female, low pitch, british accent` |
 | 🤖 **Auto Voice** | Let the model pick a voice on its own |
 | 🎛️ **Full decoding control** | `num_step`, `guidance_scale`, `t_shift`, `denoise`, `position_temperature`, `class_temperature`, `layer_penalty_factor` |

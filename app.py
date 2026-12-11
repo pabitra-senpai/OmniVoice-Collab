@@ -353,7 +353,7 @@ def ui_generate(
             text=text,
             ref_audio=ref_audio if (mode_key == "clone" and vc_prompt is None) else None,
             ref_text=ref_text if (mode_key == "clone" and vc_prompt is None) else None,
-            instruct=instruct if mode_key == "design" else None,
+            instruct=instruct,
             voice_clone_prompt=vc_prompt,
             language=language,
             num_step=int(num_step or 32),
@@ -617,6 +617,14 @@ def build_demo() -> gr.Blocks:
                             lines=5,
                             placeholder="Type the sentence you want the model to speak...",
                         )
+                        instruct = gr.Textbox(
+                            label="Voice instruction (optional)",
+                            placeholder="e.g. female, young adult, high pitch, british accent",
+                            info=(
+                                "Required for Voice Design. In Voice Cloning it is optional: "
+                                "combining it with reference audio improves accent/dialect stability."
+                            ),
+                        )
 
                         with gr.Group(visible=True) as clone_group:
                             ref_audio = gr.Audio(
@@ -649,10 +657,9 @@ def build_demo() -> gr.Blocks:
                                 )
 
                         with gr.Group(visible=False) as design_group:
-                            instruct = gr.Textbox(
-                                label="Voice instruction",
-                                value="female, low pitch, british accent",
-                                placeholder="e.g. male, elderly, whisper  |  female, child, american accent",
+                            gr.Markdown(
+                                "_Voice Design uses the **Voice instruction** field above. "
+                                "Example: `female, young adult, high pitch, british accent`._"
                             )
 
                         with gr.Group(visible=False) as auto_group:
