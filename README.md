@@ -40,11 +40,13 @@ Zero-shot TTS with voice cloning and voice design in 600+ languages — a Gradio
 OmniVoice-Collab/
 ├── OmniVoice_Colab.ipynb   # ⭐ Colab notebook (self-contained — app.py is embedded)
 ├── app.py                  # Gradio app (also runs locally / on a server)
+├── evaluate.py             # Standalone evaluation helper (WER/CER, audio stats, official SIM-o/UTMOS)
 ├── data/
 │   └── lang_id_name_map.tsv # Official OmniVoice language list (646 languages)
 ├── requirements.txt
 ├── examples/
-│   └── sample.jsonl        # Example batch input
+│   ├── sample.jsonl        # Example batch input
+│   └── eval_manifest.jsonl # Example evaluation manifest
 ├── LICENSE                 # MIT (wrapper); OmniVoice itself is Apache-2.0
 └── README.md
 ```
@@ -164,7 +166,7 @@ The following official workflows stay on the command line (not replicated in the
 | Full fine-tuning | `omnivoice.cli.train` / `accelerate launch` |
 | LoRA fine-tuning | `omnivoice[lora]` training configs |
 | Data preparation / tokenization | `omnivoice/scripts/*`, `data_config_*.json` |
-| Evaluation (WER, SIM-o, UTMOS) | `omnivoice[eval]` |
+| Evaluation (WER, SIM-o, UTMOS) | `evaluate.py` helper + `omnivoice[eval]` |
 | Multi-GPU batched inference | `omnivoice-infer-batch`, `accelerate launch` |
 | Standalone CLIs | `omnivoice-infer`, `omnivoice-infer-batch`, `omnivoice-merge-lora`, `omnivoice-demo` |
 
@@ -252,6 +254,58 @@ Items with a `voice_prompt` always run sequentially. If a batch fails, the app a
 retries its items one by one.
 
 Use `examples/sample.jsonl` to try it out.
+
+---
+
+## 📏 Evaluation
+
+`evaluate.py` is a standalone helper; the Gradio UI stays focused on generation. It has three modes.
+
+### Lightweight mode (no GPU)
+
+Evaluate a folder of generated WAVs against a JSONL manifest and write `report.md` + `report.json`:
+
+```bash
+python evaluate.py --manifest examples/eval_manifest.jsonl --wav-dir outputs --out-dir eval_report
+```
+
+Manifest fields: `id`, `text` (reference), and optionally `wav`, `asr_text` / `hypothesis`,
+`ref_audio`, `language`.
+
+- **WER / CER** — computed from `asr_text`, or Whisper transcribes the WAV when `--asr-model` is
+  given. CER is used automatically for CJK text.
+- **Audio stats** — duration, RMS, peak, clipping and silence ratios.
+
+```bash
+python evaluate.py --manifest outputs/manifest.jsonl --wav-dir outputs \
+    --asr-model openai/whisper-small --device cpu --metric auto
+```
+
+### Official mode (SIM-o + UTMOS)
+
+Delegates to the official `omnivoice.eval.*` modules and the released evaluation models:
+
+```bash
+pip install "omnivoice[eval]"
+python evaluate.py --official-test-set seedtts_en \
+    --wav-dir results/seedtts_en \
+    --test-list download/tts_eval_datasets/seedtts_test_en.jsonl \
+    --eval-model-dir download/tts_eval_models \
+    --out-dir eval_report --run
+```
+
+Supported test sets: `librispeech_pc`, `seedtts_en`, `seedtts_zh`, `minimax`, `fleurs`. Without
+`--run` it only prints the commands. SIM-o (speaker similarity) and UTMOS (naturalness) require
+CUDA; WER is computed by the official ASR modules.
+
+### Demo mode (no data)
+
+```bash
+python evaluate.py --demo
+```
+
+It creates synthetic WAVs, runs the lightweight pipeline, and prints a summary — useful to see the
+report format. Lower WER/CER is better; higher SIM-o and UTMOS are better.
 
 ---
 

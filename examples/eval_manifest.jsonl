@@ -1,0 +1,3 @@
+{"id": "sample_001", "text": "Hello world, this is a test.", "asr_text": "hello world this is a test"}
+{"id": "sample_002", "text": "The quick brown fox jumps over the lazy dog.", "asr_text": "the quick brown fox jumps over the lazy dog"}
+{"id": "sample_003", "text": "OmniVoice supports many languages.", "asr_text": "omni voice supports many languages"}

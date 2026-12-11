@@ -9,3 +9,7 @@ omnivoice
 soundfile
 numpy
 gradio>=4.44,<6
+
+# Optional: evaluation helper (evaluate.py) backends.
+#   pip install jiwer             # optional WER/CER library (built-in fallback otherwise)
+#   pip install "omnivoice[eval]" # official SIM-o / UTMOS models
