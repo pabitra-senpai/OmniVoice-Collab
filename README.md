@@ -21,6 +21,7 @@ Zero-shot TTS with voice cloning and voice design in 600+ languages — a Gradio
 | 🧹 **Pre / post processing** | `postprocess_output`, `preprocess_prompt`, `pad_duration`, `fade_duration` |
 | 📚 **Long-form generation** | `audio_chunk_duration` / `audio_chunk_threshold` |
 | 🌍 **Language selection** | Language name or code (`English`, `Bengali`, `en`, ...) |
+| 🖥️ **Device / dtype / checkpoint** | Choose `cuda:N`, `cpu`, `mps`, `xpu`, `fp16`/`bf16`/`fp32`, and any HF id or local checkpoint |
 | ♻️ **Voice prompt reuse** | `create_voice_clone_prompt` → save/load `.pt` across sessions |
 | 🧩 **LoRA adapters** | Apply a LoRA checkpoint in-memory from the UI |
 | ⚡ **FlashInfer** | Optional 2–2.9x acceleration, with CUDA-graph support |
@@ -63,6 +64,7 @@ Every generation parameter from `OmniVoiceGenerationConfig` is exposed in the **
 
 The **Engine / System** tab also provides:
 
+- **Model / device / dtype** — load any HF id or local checkpoint on `cuda:N`, `cpu`, `mps` or `xpu`, in `fp16` / `bf16` / `fp32`.
 - **Reusable voice prompts** — create a `.pt` from a reference clip and load it later (`create_voice_clone_prompt` / `VoiceClonePrompt.load`).
 - **Whisper ASR** — set `asr_model_name` / `asr_device` and reload.
 - **LoRA** — apply an adapter with `load_lora_adapter`.
@@ -123,6 +125,8 @@ pip install -r requirements.txt
 python app.py                 # http://localhost:7860
 python app.py --share         # public link
 python app.py --preload       # load the model upfront
+python app.py --device cuda:0 --dtype bf16
+python app.py --model /path/to/checkpoint
 python app.py --lora /path/to/adapter
 python app.py --port 8001
 ```
@@ -168,7 +172,11 @@ Use `examples/sample.jsonl` to try it out.
 
 | Environment variable | Purpose |
 | --- | --- |
-| `OMNIVOICE_MODEL` | Use a different model id (default: `k2-fsa/OmniVoice`) |
+| `OMNIVOICE_MODEL` | Use a different model id or local checkpoint (default: `k2-fsa/OmniVoice`) |
+| `OMNIVOICE_DEVICE` | `auto`, `cuda:0`, `cuda:1`, `cpu`, `mps`, `xpu` |
+| `OMNIVOICE_DTYPE` | `auto`, `fp16`, `bf16`, `fp32` |
+| `OMNIVOICE_ASR_MODEL` | Whisper model used for auto-transcription |
+| `OMNIVOICE_ASR_DEVICE` | Whisper device, e.g. `cuda:0` or `cpu` |
 | `HF_ENDPOINT` | HuggingFace mirror, e.g. `https://hf-mirror.com` |
 | `HF_HOME` | Model cache location (keep it on Drive to avoid re-downloading) |
 | `GRADIO_ANALYTICS_ENABLED` | Defaults to `False` |

@@ -54,8 +54,12 @@ MODEL_ID = os.environ.get("OMNIVOICE_MODEL", "k2-fsa/OmniVoice")
 DEFAULT_SAMPLE_RATE = 24000
 
 _model = None
-_asr_model_name: str | None = None
-_asr_device: str | None = None
+_model_device: str | None = None
+_model_dtype: str | None = None
+_device_pref = os.environ.get("OMNIVOICE_DEVICE", "auto")
+_dtype_pref = os.environ.get("OMNIVOICE_DTYPE", "auto")
+_asr_model_name: str | None = os.environ.get("OMNIVOICE_ASR_MODEL") or None
+_asr_device: str | None = os.environ.get("OMNIVOICE_ASR_DEVICE") or None
 LAST_SKIPPED: list[str] = []
 
 MODE_KEYS = {
@@ -68,26 +72,96 @@ MODE_KEYS = {
 # --------------------------------------------------------------------------- #
 # Model handling
 # --------------------------------------------------------------------------- #
-def _pick_device():
-    """Return (device_map, dtype) for the current machine."""
+def _resolve_device() -> str:
+    """Pick the inference device from the user preference (or auto-detect)."""
     import torch
 
-    if torch.cuda.is_available():
-        return "cuda:0", torch.float16
-    mps = getattr(torch.backends, "mps", None)
-    if mps is not None and mps.is_available():
-        return "mps", torch.float16
-    return "cpu", torch.float32
+    pref = (_device_pref or "auto").strip().lower()
+    if pref in ("", "auto"):
+        if torch.cuda.is_available():
+            return "cuda:0"
+        mps = getattr(torch.backends, "mps", None)
+        if mps is not None and mps.is_available():
+            return "mps"
+        return "cpu"
+
+    if pref.startswith("cuda"):
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA was requested but no CUDA device is available.")
+        index = 0
+        if ":" in pref:
+            try:
+                index = int(pref.split(":", 1)[1])
+            except ValueError:
+                index = 0
+        count = torch.cuda.device_count()
+        if index >= count:
+            raise RuntimeError(
+                f"{pref} requested, but only {count} CUDA device(s) are visible."
+            )
+        return f"cuda:{index}"
+
+    if pref == "mps":
+        mps = getattr(torch.backends, "mps", None)
+        if mps is None or not mps.is_available():
+            raise RuntimeError("MPS was requested but is not available.")
+        return "mps"
+
+    if pref == "xpu":
+        xpu = getattr(torch, "xpu", None)
+        if xpu is None or not xpu.is_available():
+            raise RuntimeError("XPU was requested but is not available.")
+        return "xpu"
+
+    return "cpu"
+
+
+def _resolve_dtype(device: str):
+    """Pick the inference dtype from the user preference (or a device default)."""
+    import torch
+
+    pref = (_dtype_pref or "auto").strip().lower()
+    mapping = {
+        "fp16": torch.float16,
+        "float16": torch.float16,
+        "half": torch.float16,
+        "bf16": torch.bfloat16,
+        "bfloat16": torch.bfloat16,
+        "fp32": torch.float32,
+        "float32": torch.float32,
+        "float": torch.float32,
+    }
+
+    if pref in ("", "auto"):
+        dtype = torch.float32 if device == "cpu" else torch.float16
+    elif pref in mapping:
+        dtype = mapping[pref]
+    else:
+        raise RuntimeError(f"Unknown dtype '{_dtype_pref}'. Use auto/fp16/bf16/fp32.")
+
+    if device == "cpu" and dtype != torch.float32:
+        print("[OmniVoice] fp16/bf16 on CPU is unsupported; using fp32.", flush=True)
+        dtype = torch.float32
+
+    if device.startswith("cuda") and dtype == torch.bfloat16:
+        checker = getattr(torch.cuda, "is_bf16_supported", None)
+        if checker is not None and not checker():
+            print("[OmniVoice] bf16 is unsupported on this GPU; using fp16.", flush=True)
+            dtype = torch.float16
+
+    return dtype
 
 
 def get_model(force_reload: bool = False):
     """Lazily load (and optionally reload) the OmniVoice model."""
-    global _model
+    global _model, _model_device, _model_dtype
     if _model is not None and not force_reload:
         return _model
 
     if force_reload:
         _model = None
+        _model_device = None
+        _model_dtype = None
         gc.collect()
         try:
             import torch
@@ -100,7 +174,8 @@ def get_model(force_reload: bool = False):
     import torch
     from omnivoice import OmniVoice
 
-    device, dtype = _pick_device()
+    device = _resolve_device()
+    dtype = _resolve_dtype(device)
     extra = {}
     if _asr_model_name:
         extra["asr_model_name"] = _asr_model_name
@@ -118,6 +193,8 @@ def get_model(force_reload: bool = False):
         except TypeError:
             # Very old/new signatures: fall back to the minimal call.
             _model = OmniVoice.from_pretrained(MODEL_ID, device_map=device)
+    _model_device = device
+    _model_dtype = str(dtype).replace("torch.", "")
     print("[OmniVoice] model ready", flush=True)
     return _model
 
@@ -179,7 +256,10 @@ def system_info() -> str:
         lines.append(f"ASR    : {_asr_model_name} ({_asr_device or 'auto'})")
     if _model is None:
         lines.append("Status : model not loaded yet")
+        lines.append(f"Request: device={_device_pref}, dtype={_dtype_pref}")
     else:
+        lines.append(f"Device : {_model_device or _device_pref}")
+        lines.append(f"DType  : {_model_dtype or _dtype_pref}")
         lines.append("Status : model loaded")
     return "\n".join(lines)
 
@@ -800,16 +880,21 @@ def ui_batch(
     log.append(f"\n📦 {len(list(workdir.glob('*.wav')))} file(s) zipped.")
     return str(zip_path), "\n".join(log)
 
-def ui_reload(asr_model_name, asr_device):
-    global _asr_model_name, _asr_device
+def ui_reload(model_id, device, dtype, asr_model_name, asr_device):
+    global MODEL_ID, _device_pref, _dtype_pref, _asr_model_name, _asr_device
+    model_id = (model_id or "").strip()
+    if model_id:
+        MODEL_ID = model_id
+    _device_pref = (device or "auto").strip()
+    _dtype_pref = (dtype or "auto").strip()
     _asr_model_name = (asr_model_name or "").strip() or None
     _asr_device = (asr_device or "").strip() or None
     try:
         get_model(force_reload=True)
-        return "✅ Model reloaded.\n\n" + system_info()
+        return "✅ Model loaded.\n\n" + system_info()
     except Exception as exc:  # noqa: BLE001
         traceback.print_exc()
-        return f"❌ Reload failed: {exc}"
+        return f"❌ Load failed: {exc}"
 
 
 def ui_apply_lora(lora_path):
@@ -1168,11 +1253,29 @@ Fields: `id`, `text`, `ref_audio`, `ref_text`, `voice_prompt`, `instruct`, `lang
             # ---------------------------- System ---------------------------- #
             with gr.Tab("🛠️ Engine / System"):
                 info = gr.Textbox(label="Environment", lines=9, interactive=False)
-                with gr.Accordion("🔁 Model / Whisper ASR", open=False):
+                with gr.Accordion("🔁 Model / device / Whisper ASR", open=False):
                     gr.Markdown(
-                        "Change the Whisper model used to auto-transcribe reference audio, "
-                        "then reload. Reloading also resets LoRA / FlashInfer."
+                        "Load a different checkpoint, choose device/dtype, or change the Whisper "
+                        "model used to auto-transcribe reference audio. Reloading also resets "
+                        "LoRA / FlashInfer."
                     )
+                    model_id_box = gr.Textbox(
+                        label="Model id or local checkpoint path",
+                        value=MODEL_ID,
+                        placeholder="k2-fsa/OmniVoice or /content/my_checkpoint",
+                    )
+                    with gr.Row():
+                        device_box = gr.Dropdown(
+                            ["auto", "cuda:0", "cuda:1", "cpu", "mps", "xpu"],
+                            value="auto",
+                            label="Device",
+                            allow_custom_value=True,
+                        )
+                        dtype_box = gr.Dropdown(
+                            ["auto", "fp16", "bf16", "fp32"],
+                            value="auto",
+                            label="dtype",
+                        )
                     asr_model_name = gr.Textbox(
                         label="Whisper ASR model (optional)",
                         placeholder="openai/whisper-large-v3",
@@ -1181,7 +1284,7 @@ Fields: `id`, `text`, `ref_audio`, `ref_text`, `voice_prompt`, `instruct`, `lang
                         label="Whisper device (optional)",
                         placeholder="cuda:0 / cpu",
                     )
-                    reload_btn = gr.Button("🔄 Reload model")
+                    reload_btn = gr.Button("🔄 Load model")
 
                 with gr.Accordion("🧩 LoRA adapter", open=False):
                     lora_path = gr.Textbox(
@@ -1202,7 +1305,7 @@ Fields: `id`, `text`, `ref_audio`, `ref_text`, `voice_prompt`, `instruct`, `lang
 
                 reload_btn.click(
                     ui_reload,
-                    inputs=[asr_model_name, asr_device],
+                    inputs=[model_id_box, device_box, dtype_box, asr_model_name, asr_device],
                     outputs=[info],
                 )
                 lora_btn.click(ui_apply_lora, inputs=[lora_path], outputs=[adv_status])
@@ -1231,13 +1334,25 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=7860, help="server port")
     parser.add_argument("--share", action="store_true", help="create a public gradio.live link")
     parser.add_argument("--preload", action="store_true", help="load the model before launching")
-    parser.add_argument("--model", default=None, help="override model id")
+    parser.add_argument("--model", default=None, help="override model id or local checkpoint")
+    parser.add_argument("--device", default=None, help="auto, cuda:0, cuda:1, cpu, mps, xpu")
+    parser.add_argument("--dtype", default=None, help="auto, fp16, bf16, fp32")
+    parser.add_argument("--asr-model", default=None, help="Whisper ASR model id")
+    parser.add_argument("--asr-device", default=None, help="Whisper ASR device, e.g. cuda:0 or cpu")
     parser.add_argument("--lora", default=None, help="apply a LoRA adapter before launching")
     args = parser.parse_args()
 
-    global MODEL_ID
+    global MODEL_ID, _device_pref, _dtype_pref, _asr_model_name, _asr_device
     if args.model:
         MODEL_ID = args.model
+    if args.device:
+        _device_pref = args.device
+    if args.dtype:
+        _dtype_pref = args.dtype
+    if args.asr_model:
+        _asr_model_name = args.asr_model
+    if args.asr_device:
+        _asr_device = args.asr_device
 
     if args.preload:
         try:
