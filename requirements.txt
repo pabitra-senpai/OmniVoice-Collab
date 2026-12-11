@@ -13,3 +13,7 @@ gradio>=4.44,<6
 # Optional: evaluation helper (evaluate.py) backends.
 #   pip install jiwer             # optional WER/CER library (built-in fallback otherwise)
 #   pip install "omnivoice[eval]" # official SIM-o / UTMOS models
+
+# Optional: training helpers (train.py).
+#   pip install accelerate        # required to launch training
+#   pip install "omnivoice[lora]" # required for LoRA fine-tuning (peft)

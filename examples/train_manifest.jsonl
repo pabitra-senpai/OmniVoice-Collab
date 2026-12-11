@@ -1,0 +1,3 @@
+{"id": "sample_001", "audio_path": "/content/data/audio/001.wav", "text": "Hello, this is my reference voice.", "language_id": "en"}
+{"id": "sample_002", "audio_path": "/content/data/audio/002.wav", "text": "Every clip needs an accurate transcript.", "language_id": "en"}
+{"id": "sample_003", "audio_path": "/content/data/audio/003.wav", "text": "Use clean, single-speaker audio for best results.", "language_id": "en"}

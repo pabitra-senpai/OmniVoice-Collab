@@ -41,12 +41,17 @@ OmniVoice-Collab/
 ├── OmniVoice_Colab.ipynb   # ⭐ Colab notebook (self-contained — app.py is embedded)
 ├── app.py                  # Gradio app (also runs locally / on a server)
 ├── evaluate.py             # Standalone evaluation helper (WER/CER, audio stats, official SIM-o/UTMOS)
+├── train.py                # Data-prep + LoRA/full fine-tuning wrapper
+├── configs/                # Training config templates (LoRA, full, data config)
+├── docs/
+│   └── TRAINING.md         # Training and data-preparation guide
 ├── data/
 │   └── lang_id_name_map.tsv # Official OmniVoice language list (646 languages)
 ├── requirements.txt
 ├── examples/
 │   ├── sample.jsonl        # Example batch input
-│   └── eval_manifest.jsonl # Example evaluation manifest
+│   ├── eval_manifest.jsonl # Example evaluation manifest
+│   └── train_manifest.jsonl # Example fine-tuning manifest
 ├── LICENSE                 # MIT (wrapper); OmniVoice itself is Apache-2.0
 └── README.md
 ```
@@ -161,7 +166,8 @@ pip install flashinfer-python==0.6.15.post1 "flashinfer-jit-cache==0.6.15.post1+
 
 ## ✅ Feature coverage
 
-Everything below is available from the Gradio UI.
+The table below is available from the Gradio UI. Training and evaluation are separate
+command-line helpers (see [Training](docs/TRAINING.md) and [Evaluation](#-evaluation)).
 
 | Area | Supported |
 |---|---|
@@ -182,13 +188,13 @@ Everything below is available from the Gradio UI.
 | Runtime | Device / dtype / checkpoint selection, Whisper ASR model/device |
 | Persistence | Google Drive save for audio and voice prompts |
 
-The following official workflows stay on the command line (not replicated in the UI):
+The following official workflows are provided as command-line helpers (not in the UI):
 
-| Workflow | Official tool |
+| Workflow | Tool |
 |---|---|
-| Full fine-tuning | `omnivoice.cli.train` / `accelerate launch` |
-| LoRA fine-tuning | `omnivoice[lora]` training configs |
-| Data preparation / tokenization | `omnivoice/scripts/*`, `data_config_*.json` |
+| Full fine-tuning | `train.py full` (calls `omnivoice.cli.train` via `accelerate`) |
+| LoRA fine-tuning | `train.py lora` (`omnivoice[lora]` configs) |
+| Data preparation / tokenization | `train.py prepare` (calls `omnivoice.scripts.extract_audio_tokens`) |
 | Evaluation (WER, SIM-o, UTMOS) | `evaluate.py` helper + `omnivoice[eval]` |
 | Multi-GPU batched inference | `omnivoice-infer-batch`, `accelerate launch` |
 | Standalone CLIs | `omnivoice-infer`, `omnivoice-infer-batch`, `omnivoice-merge-lora`, `omnivoice-demo` |
@@ -329,6 +335,42 @@ python evaluate.py --demo
 
 It creates synthetic WAVs, runs the lightweight pipeline, and prints a summary — useful to see the
 report format. Lower WER/CER is better; higher SIM-o and UTMOS are better.
+
+---
+
+## 🏋️ Training and data preparation
+
+`train.py` wraps the official OmniVoice training pipeline — it validates your data, generates
+configs and calls the official scripts. It does **not** reimplement tokenization or training, and
+it is **not** part of the Gradio app because training is a long-running GPU job.
+
+Read the full guide in [`docs/TRAINING.md`](docs/TRAINING.md). Quick start:
+
+```bash
+python train.py check                    # GPU / dependency check
+
+python train.py prepare \                # validate + tokenize + data_config.json
+    --input data/character.jsonl \
+    --output-dir data/tokens \
+    --dev-ratio 0.05 --nj-per-gpu 1
+
+python train.py lora \                    # LoRA fine-tuning (recommended)
+    --data-config data/tokens/data_config.json \
+    --output-dir exp/character_lora --gpus 0 --steps 2000
+```
+
+Input manifest (one object per line):
+
+```json
+{"id": "sample_001", "audio_path": "/data/audio/001.wav", "text": "Hello world", "language_id": "en"}
+```
+
+- **LoRA** trains a small adapter (~3–5% of parameters) and is enough for a single character voice.
+- **Full fine-tuning** (`train.py full`) updates all weights; use it for large datasets or new
+  languages and preferably several GPUs.
+- Add `--dry-run` to any command to print the exact official commands without running them.
+- After training, apply the adapter in **Engine / System → LoRA adapter** or merge it to a
+  standalone checkpoint, then evaluate with `evaluate.py`.
 
 ---
 
