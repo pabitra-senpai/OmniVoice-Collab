@@ -13,14 +13,21 @@ Zero-shot TTS with voice cloning and voice design in 600+ languages — a Gradio
 
 | Feature | Description |
 | --- | --- |
-| 🎤 **Voice Cloning** | Clone a voice from a 3–10 second reference clip (transcript optional — Whisper can transcribe it) |
-| 🎭 **Voice Design** | Describe a voice without any audio: `female, low pitch, british accent` |
+| 🎤 **Voice Cloning** | Clone from a 3–10 second reference clip, or reuse a saved `.pt` voice prompt |
+| 🎭 **Voice Design** | Describe a voice without audio: `female, low pitch, british accent` |
 | 🤖 **Auto Voice** | Let the model pick a voice on its own |
-| 🎛️ **Fine control** | `num_step`, `speed`, `duration`, `seed`, and text normalization |
-| 📦 **Batch** | Upload a JSONL file and get a zip of WAV files |
-| 💾 **Drive save** | Automatically save every output to Google Drive (optional) |
-| 🌐 **Full access** | `--share` gives a public `gradio.live` link usable from any device |
-| 🔄 **Model reload** | Reload the model straight from the UI |
+| 🎛️ **Full decoding control** | `num_step`, `guidance_scale`, `t_shift`, `denoise`, `position_temperature`, `class_temperature`, `layer_penalty_factor` |
+| ⏱️ **Duration / speed** | `speed`, fixed `duration`, plus `seed` and text normalization |
+| 🧹 **Pre / post processing** | `postprocess_output`, `preprocess_prompt`, `pad_duration`, `fade_duration` |
+| 📚 **Long-form generation** | `audio_chunk_duration` / `audio_chunk_threshold` |
+| 🌍 **Language selection** | Language name or code (`English`, `Bengali`, `en`, ...) |
+| ♻️ **Voice prompt reuse** | `create_voice_clone_prompt` → save/load `.pt` across sessions |
+| 🧩 **LoRA adapters** | Apply a LoRA checkpoint in-memory from the UI |
+| ⚡ **FlashInfer** | Optional 2–2.9x acceleration, with CUDA-graph support |
+| 🗣️ **ASR control** | Choose the Whisper model/device used for auto-transcription |
+| 📦 **Batch** | JSONL input with per-item parameter overrides → zip of WAVs |
+| 💾 **Drive save** | Automatically save outputs and voice prompts to Google Drive |
+| 🌐 **Remote access** | `--share` gives a public `gradio.live` link usable from any device |
 
 ---
 
@@ -38,6 +45,39 @@ OmniVoice-Collab/
 ```
 
 > The notebook is **self-contained**: you do not need to upload `app.py` separately to run it on Colab.
+
+---
+
+## 🧠 Full inference controls
+
+Every generation parameter from `OmniVoiceGenerationConfig` is exposed in the **Advanced decoding** panel:
+
+| Group | Parameters |
+| --- | --- |
+| Decoding | `num_step`, `denoise`, `guidance_scale`, `t_shift` |
+| Sampling | `position_temperature`, `class_temperature`, `layer_penalty_factor` |
+| Duration | `speed`, `duration` |
+| Pre/post | `preprocess_prompt`, `postprocess_output`, `pad_duration`, `fade_duration` |
+| Long-form | `audio_chunk_duration`, `audio_chunk_threshold` |
+| Other | `language`, `normalize_text`, `seed` |
+
+The **Engine / System** tab also provides:
+
+- **Reusable voice prompts** — create a `.pt` from a reference clip and load it later (`create_voice_clone_prompt` / `VoiceClonePrompt.load`).
+- **Whisper ASR** — set `asr_model_name` / `asr_device` and reload.
+- **LoRA** — apply an adapter with `load_lora_adapter`.
+- **FlashInfer** — enable accelerated kernels and optional CUDA graphs.
+
+If your installed OmniVoice version does not support a particular keyword, the app automatically drops it and shows a warning instead of crashing.
+
+Install the optional extras:
+
+```bash
+pip install "omnivoice[tn]"          # number/text normalization
+# FlashInfer (NVIDIA; pick the index matching your CUDA, e.g. cu128):
+pip install flashinfer-python==0.6.15.post1 "flashinfer-jit-cache==0.6.15.post1+cu128" \
+    --extra-index-url https://flashinfer.ai/whl/cu128/
+```
 
 ---
 
@@ -83,6 +123,7 @@ pip install -r requirements.txt
 python app.py                 # http://localhost:7860
 python app.py --share         # public link
 python app.py --preload       # load the model upfront
+python app.py --lora /path/to/adapter
 python app.py --port 8001
 ```
 
@@ -100,7 +141,11 @@ One JSON object per line. Only `id` and `text` are required:
 {"id": "sample_003", "text": "This is a test.", "instruct": "male, british accent", "num_step": 16, "speed": 1.1}
 ```
 
-Optional fields: `ref_audio`, `ref_text`, `instruct`, `num_step`, `speed`, `duration`, `seed`, `normalize_text`.
+Optional fields: `ref_audio`, `ref_text`, `voice_prompt`, `instruct`, `language` / `language_id`,
+`num_step`, `guidance_scale`, `t_shift`, `denoise`, `position_temperature`, `class_temperature`,
+`layer_penalty_factor`, `speed`, `duration`, `postprocess_output`, `preprocess_prompt`,
+`pad_duration`, `fade_duration`, `audio_chunk_duration`, `audio_chunk_threshold`,
+`normalize_text`, `seed`.
 Results are downloaded as a `.zip` containing one WAV per sample.
 
 Use `examples/sample.jsonl` to try it out.

@@ -1,3 +1,3 @@
 {"id": "sample_001", "text": "Hello world, this is OmniVoice running on Google Colab."}
-{"id": "sample_002", "text": "The quick brown fox jumps over the lazy dog."}
+{"id": "sample_002", "text": "The quick brown fox jumps over the lazy dog.", "language": "English", "guidance_scale": 2.5, "num_step": 16}
 {"id": "sample_003", "text": "This is a voice design test.", "instruct": "male, british accent, low pitch"}

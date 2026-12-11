@@ -2,15 +2,19 @@
 """
 OmniVoice Studio - a Gradio web UI for k2-fsa/OmniVoice.
 
-Features
---------
-* Voice cloning from a 3-10s reference clip (optional transcript)
-* Voice design from text attributes (gender, age, pitch, accent, ...)
-* Auto voice (let the model pick a voice)
-* Generation params: num_step, speed, duration, seed, text normalization
-* Batch inference from a JSONL file -> zip download
+Exposes the full inference surface of OmniVoice:
+* Voice cloning (reference audio or a reusable .pt voice prompt)
+* Voice design (gender / age / pitch / accent ...)
+* Auto voice
+* All generation parameters (num_step, guidance_scale, t_shift, denoise,
+  temperatures, post/pre-processing, long-form chunking, duration, speed...)
+* Language selection
+* LoRA adapters
+* FlashInfer acceleration (+ optional CUDA graphs)
+* Whisper ASR model/device selection
+* Batch inference from JSONL
 * Optional "save a copy" to Google Drive / any directory
-* Public share link (--share) for full remote access
+* Public share link (--share) for remote access
 
 Run locally:
     python app.py
@@ -22,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import inspect
 import json
 import os
 import shutil
@@ -46,9 +51,12 @@ except ImportError as exc:  # pragma: no cover
     raise SystemExit("Please install soundfile:  pip install soundfile") from exc
 
 MODEL_ID = os.environ.get("OMNIVOICE_MODEL", "k2-fsa/OmniVoice")
-SAMPLE_RATE = 24000
+DEFAULT_SAMPLE_RATE = 24000
 
 _model = None
+_asr_model_name: str | None = None
+_asr_device: str | None = None
+LAST_SKIPPED: list[str] = []
 
 MODE_KEYS = {
     "Voice Cloning": "clone",
@@ -93,14 +101,58 @@ def get_model(force_reload: bool = False):
     from omnivoice import OmniVoice
 
     device, dtype = _pick_device()
+    extra = {}
+    if _asr_model_name:
+        extra["asr_model_name"] = _asr_model_name
+    if _asr_device:
+        extra["asr_device"] = _asr_device
+
     print(f"[OmniVoice] loading {MODEL_ID} on {device} ({dtype}) ...", flush=True)
     try:
-        _model = OmniVoice.from_pretrained(MODEL_ID, device_map=device, dtype=dtype)
+        _model = OmniVoice.from_pretrained(
+            MODEL_ID, device_map=device, dtype=dtype, **extra
+        )
     except TypeError:
-        # Older/newer versions may not accept `dtype`.
-        _model = OmniVoice.from_pretrained(MODEL_ID, device_map=device)
+        try:
+            _model = OmniVoice.from_pretrained(MODEL_ID, device_map=device, **extra)
+        except TypeError:
+            # Very old/new signatures: fall back to the minimal call.
+            _model = OmniVoice.from_pretrained(MODEL_ID, device_map=device)
     print("[OmniVoice] model ready", flush=True)
     return _model
+
+
+def _sampling_rate() -> int:
+    try:
+        sr = getattr(get_model(), "sampling_rate", None)
+        return int(sr) if sr else DEFAULT_SAMPLE_RATE
+    except Exception:
+        return DEFAULT_SAMPLE_RATE
+
+
+def _load_voice_prompt(path: str):
+    from omnivoice import VoiceClonePrompt
+
+    return VoiceClonePrompt.load(path)
+
+
+def _filter_kwargs(model, kwargs: dict) -> dict:
+    """Drop kwargs the installed OmniVoice version does not understand."""
+    global LAST_SKIPPED
+    LAST_SKIPPED = []
+    try:
+        params = inspect.signature(model.generate).parameters
+    except Exception:
+        return kwargs
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return kwargs
+    filtered = {}
+    for key, value in kwargs.items():
+        if key in params:
+            filtered[key] = value
+        else:
+            LAST_SKIPPED.append(key)
+    return filtered
 
 
 def system_info() -> str:
@@ -123,6 +175,12 @@ def system_info() -> str:
     else:
         lines.append("GPU    : none (running on CPU, will be slow)")
     lines.append(f"Model  : {MODEL_ID}")
+    if _asr_model_name:
+        lines.append(f"ASR    : {_asr_model_name} ({_asr_device or 'auto'})")
+    if _model is None:
+        lines.append("Status : model not loaded yet")
+    else:
+        lines.append("Status : model loaded")
     return "\n".join(lines)
 
 
@@ -146,9 +204,23 @@ def generate_wav(
     ref_audio: str | None = None,
     ref_text: str | None = None,
     instruct: str | None = None,
+    voice_clone_prompt=None,
+    language: str | None = None,
     num_step: int = 32,
+    guidance_scale: float = 2.0,
+    t_shift: float = 0.1,
+    denoise: bool = True,
+    position_temperature: float = 5.0,
+    class_temperature: float = 0.0,
+    layer_penalty_factor: float = 5.0,
     speed: float | None = None,
     duration: float | None = None,
+    postprocess_output: bool = True,
+    preprocess_prompt: bool = True,
+    pad_duration: float = 0.1,
+    fade_duration: float = 0.1,
+    audio_chunk_duration: float = 15.0,
+    audio_chunk_threshold: float = 30.0,
     normalize_text: bool = False,
     seed: int | None = None,
 ):
@@ -157,12 +229,27 @@ def generate_wav(
         raise ValueError("Empty text.")
 
     model = get_model()
-    kwargs: dict = {"text": text.strip()}
+    kwargs: dict = {
+        "text": text.strip(),
+        "num_step": int(num_step) if num_step else 32,
+        "guidance_scale": float(guidance_scale),
+        "t_shift": float(t_shift),
+        "denoise": bool(denoise),
+        "position_temperature": float(position_temperature),
+        "class_temperature": float(class_temperature),
+        "layer_penalty_factor": float(layer_penalty_factor),
+        "postprocess_output": bool(postprocess_output),
+        "preprocess_prompt": bool(preprocess_prompt),
+        "pad_duration": float(pad_duration),
+        "fade_duration": float(fade_duration),
+        "audio_chunk_duration": float(audio_chunk_duration),
+        "audio_chunk_threshold": float(audio_chunk_threshold),
+    }
 
-    if num_step:
-        kwargs["num_step"] = int(num_step)
     if normalize_text:
         kwargs["normalize_text"] = True
+    if language and str(language).strip():
+        kwargs["language"] = str(language).strip()
     if speed is not None and float(speed) > 0:
         kwargs["speed"] = float(speed)
     if duration is not None and float(duration) > 0:
@@ -179,12 +266,16 @@ def generate_wav(
             pass
         np.random.seed(int(seed))
 
-    if ref_audio:
+    if voice_clone_prompt is not None:
+        kwargs["voice_clone_prompt"] = voice_clone_prompt
+    elif ref_audio:
         kwargs["ref_audio"] = ref_audio
         if ref_text and ref_text.strip():
             kwargs["ref_text"] = ref_text.strip()
     if instruct and instruct.strip():
         kwargs["instruct"] = instruct.strip()
+
+    kwargs = _filter_kwargs(model, kwargs)
 
     t0 = time.time()
     audio = model.generate(**kwargs)
@@ -192,19 +283,20 @@ def generate_wav(
     return _to_wav(audio), elapsed
 
 
-def _write_wav(wav: np.ndarray, path: str) -> str:
-    sf.write(path, wav, SAMPLE_RATE)
+def _write_wav(wav: np.ndarray, path: str, sample_rate: int | None = None) -> str:
+    sf.write(path, wav, sample_rate or DEFAULT_SAMPLE_RATE)
     return path
 
 
 def _save_copy(src: str, out_dir: str, prefix: str = "omnivoice") -> str | None:
-    """Copy a generated wav to a user directory (e.g. Google Drive)."""
+    """Copy a generated file to a user directory (e.g. Google Drive)."""
     out_dir = (out_dir or "").strip()
     if not out_dir:
         return None
     target = Path(out_dir).expanduser()
     target.mkdir(parents=True, exist_ok=True)
-    dest = target / f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}.wav"
+    suffix = Path(src).suffix or ".wav"
+    dest = target / f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}{suffix}"
     shutil.copy2(src, dest)
     return str(dest)
 
@@ -215,33 +307,70 @@ def _save_copy(src: str, out_dir: str, prefix: str = "omnivoice") -> str | None:
 def ui_generate(
     text,
     mode,
+    language,
     ref_audio,
     ref_text,
+    prompt_file,
     instruct,
     num_step,
     speed,
     duration,
+    guidance_scale,
+    t_shift,
+    denoise,
+    position_temperature,
+    class_temperature,
+    layer_penalty_factor,
+    postprocess_output,
+    preprocess_prompt,
+    pad_duration,
+    fade_duration,
+    audio_chunk_duration,
+    audio_chunk_threshold,
     normalize_text,
     seed,
     save_copy,
     out_dir,
 ):
     mode_key = MODE_KEYS.get(mode, "auto")
+    vc_prompt = None
 
-    if mode_key == "clone" and not ref_audio:
-        raise gr.Error("Voice Cloning requires a reference audio clip (3-10 seconds).")
+    if mode_key == "clone":
+        if prompt_file:
+            try:
+                vc_prompt = _load_voice_prompt(prompt_file)
+            except Exception as exc:  # noqa: BLE001
+                raise gr.Error(f"Could not load the voice prompt: {exc}") from exc
+        elif not ref_audio:
+            raise gr.Error(
+                "Voice Cloning needs a reference audio clip or a saved voice prompt (.pt)."
+            )
     if mode_key == "design" and not (instruct and instruct.strip()):
         raise gr.Error("Voice Design requires an instruction, e.g. female, low pitch, british accent")
 
     try:
         wav, elapsed = generate_wav(
             text=text,
-            ref_audio=ref_audio if mode_key == "clone" else None,
-            ref_text=ref_text if mode_key == "clone" else None,
+            ref_audio=ref_audio if (mode_key == "clone" and vc_prompt is None) else None,
+            ref_text=ref_text if (mode_key == "clone" and vc_prompt is None) else None,
             instruct=instruct if mode_key == "design" else None,
+            voice_clone_prompt=vc_prompt,
+            language=language,
             num_step=int(num_step or 32),
+            guidance_scale=float(guidance_scale),
+            t_shift=float(t_shift),
+            denoise=bool(denoise),
+            position_temperature=float(position_temperature),
+            class_temperature=float(class_temperature),
+            layer_penalty_factor=float(layer_penalty_factor),
             speed=float(speed) if speed else None,
             duration=float(duration) if duration else None,
+            postprocess_output=bool(postprocess_output),
+            preprocess_prompt=bool(preprocess_prompt),
+            pad_duration=float(pad_duration),
+            fade_duration=float(fade_duration),
+            audio_chunk_duration=float(audio_chunk_duration),
+            audio_chunk_threshold=float(audio_chunk_threshold),
             normalize_text=bool(normalize_text),
             seed=int(seed) if seed is not None else -1,
         )
@@ -251,9 +380,10 @@ def ui_generate(
 
     fd, out_path = tempfile.mkstemp(prefix="omnivoice_", suffix=".wav")
     os.close(fd)
-    _write_wav(wav, out_path)
+    sr = _sampling_rate()
+    _write_wav(wav, out_path, sr)
 
-    audio_sec = len(wav) / SAMPLE_RATE
+    audio_sec = len(wav) / sr
     rtf = elapsed / audio_sec if audio_sec > 0 else 0.0
     lines = [
         "✅ Generation completed",
@@ -261,6 +391,8 @@ def ui_generate(
         f"🔊 Audio length     : {audio_sec:.2f}s",
         f"⚡ RTF              : {rtf:.3f}",
     ]
+    if LAST_SKIPPED:
+        lines.append(f"⚠️ Ignored by this version: {', '.join(LAST_SKIPPED)}")
 
     if save_copy:
         saved = _save_copy(out_path, out_dir, prefix=mode_key)
@@ -270,7 +402,43 @@ def ui_generate(
     return out_path, out_path, "\n".join(lines)
 
 
-def ui_batch(jsonl_path, num_step, speed, normalize_text, save_copy, out_dir):
+def ui_save_prompt(ref_audio, ref_text, save_prompt_copy, prompt_dir):
+    if not ref_audio:
+        raise gr.Error("Please provide a reference audio clip first.")
+    model = get_model()
+    kwargs = {"ref_audio": ref_audio}
+    if ref_text and ref_text.strip():
+        kwargs["ref_text"] = ref_text.strip()
+    try:
+        prompt = model.create_voice_clone_prompt(**kwargs)
+    except Exception as exc:  # noqa: BLE001
+        traceback.print_exc()
+        raise gr.Error(f"Could not create the voice prompt: {exc}") from exc
+
+    fd, path = tempfile.mkstemp(prefix="omnivoice_prompt_", suffix=".pt")
+    os.close(fd)
+    prompt.save(path)
+    msg = ["✅ Voice prompt created (reusable across sessions)."]
+    if save_prompt_copy:
+        saved = _save_copy(path, prompt_dir, prefix="voice_prompt")
+        if saved:
+            msg.append(f"💾 Saved to: {saved}")
+    return path, "\n".join(msg)
+
+
+def ui_batch(
+    jsonl_path,
+    num_step,
+    speed,
+    guidance_scale,
+    t_shift,
+    denoise,
+    postprocess_output,
+    language,
+    normalize_text,
+    save_copy,
+    out_dir,
+):
     if not jsonl_path:
         raise gr.Error("Please upload a .jsonl file.")
 
@@ -294,6 +462,7 @@ def ui_batch(jsonl_path, num_step, speed, normalize_text, save_copy, out_dir):
 
     workdir = Path(tempfile.mkdtemp(prefix="omnivoice_batch_"))
     log = []
+    sr = _sampling_rate()
 
     for idx, item in enumerate(rows):
         item_id = str(item.get("id", f"sample_{idx:04d}")).replace("/", "_").replace("\\", "_")
@@ -302,22 +471,41 @@ def ui_batch(jsonl_path, num_step, speed, normalize_text, save_copy, out_dir):
             log.append(f"[{idx}] {item_id}: skipped (no text)")
             continue
         try:
+            vc_prompt = None
+            prompt_path = item.get("voice_prompt") or item.get("voice_prompt_file")
+            if prompt_path:
+                vc_prompt = _load_voice_prompt(prompt_path)
+
             wav, elapsed = generate_wav(
                 text=text,
                 ref_audio=item.get("ref_audio"),
                 ref_text=item.get("ref_text"),
                 instruct=item.get("instruct"),
+                voice_clone_prompt=vc_prompt,
+                language=item.get("language", item.get("language_id", language)),
                 num_step=int(item.get("num_step", num_step) or num_step),
+                guidance_scale=float(item.get("guidance_scale", guidance_scale)),
+                t_shift=float(item.get("t_shift", t_shift)),
+                denoise=bool(item.get("denoise", denoise)),
+                position_temperature=float(item.get("position_temperature", 5.0)),
+                class_temperature=float(item.get("class_temperature", 0.0)),
+                layer_penalty_factor=float(item.get("layer_penalty_factor", 5.0)),
                 speed=item.get("speed", speed),
                 duration=item.get("duration"),
+                postprocess_output=bool(item.get("postprocess_output", postprocess_output)),
+                preprocess_prompt=bool(item.get("preprocess_prompt", True)),
+                pad_duration=float(item.get("pad_duration", 0.1)),
+                fade_duration=float(item.get("fade_duration", 0.1)),
+                audio_chunk_duration=float(item.get("audio_chunk_duration", 15.0)),
+                audio_chunk_threshold=float(item.get("audio_chunk_threshold", 30.0)),
                 normalize_text=bool(item.get("normalize_text", normalize_text)),
                 seed=item.get("seed"),
             )
             out_path = str(workdir / f"{item_id}.wav")
-            _write_wav(wav, out_path)
+            _write_wav(wav, out_path, sr)
             if save_copy:
                 _save_copy(out_path, out_dir, prefix=f"batch_{item_id}")
-            log.append(f"[{idx}] {item_id}: ok ({len(wav) / SAMPLE_RATE:.2f}s, {elapsed:.1f}s)")
+            log.append(f"[{idx}] {item_id}: ok ({len(wav) / sr:.2f}s, {elapsed:.1f}s)")
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
             log.append(f"[{idx}] {item_id}: FAILED - {exc}")
@@ -331,13 +519,61 @@ def ui_batch(jsonl_path, num_step, speed, normalize_text, save_copy, out_dir):
     return str(zip_path), "\n".join(log)
 
 
-def ui_reload():
+def ui_reload(asr_model_name, asr_device):
+    global _asr_model_name, _asr_device
+    _asr_model_name = (asr_model_name or "").strip() or None
+    _asr_device = (asr_device or "").strip() or None
     try:
         get_model(force_reload=True)
         return "✅ Model reloaded.\n\n" + system_info()
     except Exception as exc:  # noqa: BLE001
         traceback.print_exc()
         return f"❌ Reload failed: {exc}"
+
+
+def ui_apply_lora(lora_path):
+    global _model
+    lora_path = (lora_path or "").strip()
+    if not lora_path:
+        raise gr.Error("Please enter a LoRA adapter directory / path.")
+    try:
+        from omnivoice.utils.lora import load_lora_adapter
+    except Exception as exc:  # noqa: BLE001
+        raise gr.Error(f"LoRA support is not available in this install: {exc}") from exc
+    try:
+        new_model = load_lora_adapter(get_model(), lora_path)
+        if new_model is not None:
+            _model = new_model
+        return f"✅ LoRA adapter applied: {lora_path}"
+    except Exception as exc:  # noqa: BLE001
+        traceback.print_exc()
+        raise gr.Error(f"Could not apply the LoRA adapter: {exc}") from exc
+
+
+def ui_enable_flashinfer(use_cuda_graph):
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            raise gr.Error("FlashInfer requires a CUDA GPU.")
+    except ImportError:
+        raise gr.Error("PyTorch is not available.") from None
+    try:
+        from omnivoice.models.omnivoice_flashinfer import apply_flashinfer
+    except Exception as exc:  # noqa: BLE001
+        raise gr.Error(
+            "FlashInfer is not installed. Install it with:\n"
+            "pip install flashinfer-python==0.6.15.post1 "
+            '"flashinfer-jit-cache==0.6.15.post1+cu128" '
+            "--extra-index-url https://flashinfer.ai/whl/cu128/"
+        ) from exc
+    try:
+        apply_flashinfer(get_model(), enable_cuda_graph=bool(use_cuda_graph))
+        suffix = " (CUDA graph enabled)" if use_cuda_graph else ""
+        return f"✅ FlashInfer enabled{suffix}."
+    except Exception as exc:  # noqa: BLE001
+        traceback.print_exc()
+        raise gr.Error(f"Could not enable FlashInfer: {exc}") from exc
 
 
 def ui_mode(mode):
@@ -356,7 +592,7 @@ def build_demo() -> gr.Blocks:
         gr.Markdown(
             """
 # 🎙️ OmniVoice Studio
-**Voice cloning / voice design / auto voice TTS in 600+ languages**
+**Voice cloning / voice design / auto voice TTS in 600+ languages — full inference controls**
 
 > The first time you click Generate, the model will be downloaded and loaded (this can take a few minutes).
 """
@@ -371,6 +607,10 @@ def build_demo() -> gr.Blocks:
                             list(MODE_KEYS.keys()),
                             value="Voice Cloning",
                             label="Mode",
+                        )
+                        language = gr.Textbox(
+                            label="Language (optional)",
+                            placeholder="e.g. English, Bengali, en, zh — leave blank for auto",
                         )
                         text = gr.Textbox(
                             label="Text to speak",
@@ -388,6 +628,25 @@ def build_demo() -> gr.Blocks:
                                 label="Reference transcript (optional)",
                                 placeholder="Leave blank and Whisper will transcribe it automatically",
                             )
+                            with gr.Accordion("♻️ Reusable voice prompt (.pt)", open=False):
+                                prompt_file = gr.File(
+                                    label="Load a saved voice prompt",
+                                    file_types=[".pt"],
+                                    file_count="single",
+                                    type="filepath",
+                                )
+                                save_prompt_copy = gr.Checkbox(
+                                    value=False, label="Also save the .pt to a directory"
+                                )
+                                prompt_dir = gr.Textbox(
+                                    value="/content/drive/MyDrive/OmniVoice_Outputs",
+                                    label="Prompt save directory",
+                                )
+                                save_prompt_btn = gr.Button("💾 Create voice prompt from reference")
+                                prompt_download = gr.File(label="⬇️ Voice prompt (.pt)")
+                                prompt_status = gr.Textbox(
+                                    label="Prompt status", lines=3, interactive=False
+                                )
 
                         with gr.Group(visible=False) as design_group:
                             instruct = gr.Textbox(
@@ -419,6 +678,61 @@ def build_demo() -> gr.Blocks:
                             )
                             seed = gr.Number(value=-1, label="seed (-1 = random)")
 
+                        with gr.Accordion("🧠 Advanced decoding", open=False):
+                            gr.Markdown(
+                                "Full `model.generate()` controls. Defaults match OmniVoice."
+                            )
+                            with gr.Row():
+                                guidance_scale = gr.Slider(
+                                    minimum=0.0, maximum=10.0, value=2.0, step=0.1,
+                                    label="guidance_scale",
+                                )
+                                t_shift = gr.Slider(
+                                    minimum=0.0, maximum=1.0, value=0.1, step=0.01,
+                                    label="t_shift",
+                                )
+                            denoise = gr.Checkbox(value=True, label="denoise")
+                            with gr.Row():
+                                position_temperature = gr.Slider(
+                                    minimum=0.0, maximum=20.0, value=5.0, step=0.1,
+                                    label="position_temperature",
+                                )
+                                class_temperature = gr.Slider(
+                                    minimum=0.0, maximum=2.0, value=0.0, step=0.05,
+                                    label="class_temperature",
+                                )
+                            layer_penalty_factor = gr.Slider(
+                                minimum=0.0, maximum=20.0, value=5.0, step=0.1,
+                                label="layer_penalty_factor",
+                            )
+                            gr.Markdown("**Pre / post processing**")
+                            with gr.Row():
+                                postprocess_output = gr.Checkbox(
+                                    value=True, label="postprocess_output (remove silence)"
+                                )
+                                preprocess_prompt = gr.Checkbox(
+                                    value=True, label="preprocess_prompt (clean reference)"
+                                )
+                            with gr.Row():
+                                pad_duration = gr.Slider(
+                                    minimum=0.0, maximum=1.0, value=0.1, step=0.01,
+                                    label="pad_duration",
+                                )
+                                fade_duration = gr.Slider(
+                                    minimum=0.0, maximum=1.0, value=0.1, step=0.01,
+                                    label="fade_duration",
+                                )
+                            gr.Markdown("**Long-form generation**")
+                            with gr.Row():
+                                audio_chunk_duration = gr.Slider(
+                                    minimum=5.0, maximum=60.0, value=15.0, step=0.5,
+                                    label="audio_chunk_duration",
+                                )
+                                audio_chunk_threshold = gr.Slider(
+                                    minimum=0.0, maximum=300.0, value=30.0, step=1.0,
+                                    label="audio_chunk_threshold",
+                                )
+
                         with gr.Accordion("💾 Save a copy (Drive / local)", open=False):
                             save_copy = gr.Checkbox(
                                 value=False, label="Save a copy of each output"
@@ -435,7 +749,7 @@ def build_demo() -> gr.Blocks:
                             label="Generated audio", type="filepath", interactive=False
                         )
                         out_file = gr.File(label="⬇️ Download WAV")
-                        status = gr.Textbox(label="Status", lines=6, interactive=False)
+                        status = gr.Textbox(label="Status", lines=7, interactive=False)
 
                 mode.change(
                     ui_mode,
@@ -443,11 +757,24 @@ def build_demo() -> gr.Blocks:
                     outputs=[clone_group, design_group, auto_group],
                 )
 
+                save_prompt_btn.click(
+                    ui_save_prompt,
+                    inputs=[ref_audio, ref_text, save_prompt_copy, prompt_dir],
+                    outputs=[prompt_download, prompt_status],
+                )
+
                 generate_btn.click(
                     ui_generate,
                     inputs=[
-                        text, mode, ref_audio, ref_text, instruct,
-                        num_step, speed, duration, normalize_text, seed,
+                        text, mode, language,
+                        ref_audio, ref_text, prompt_file, instruct,
+                        num_step, speed, duration,
+                        guidance_scale, t_shift, denoise,
+                        position_temperature, class_temperature, layer_penalty_factor,
+                        postprocess_output, preprocess_prompt,
+                        pad_duration, fade_duration,
+                        audio_chunk_duration, audio_chunk_threshold,
+                        normalize_text, seed,
                         save_copy, out_dir,
                     ],
                     outputs=[out_audio, out_file, status],
@@ -457,15 +784,19 @@ def build_demo() -> gr.Blocks:
             with gr.Tab("📦 Batch (JSONL)"):
                 gr.Markdown(
                     """
-Each line is a JSON object. Only `id` and `text` are required; everything else is optional.
+One JSON object per line. Only `id` and `text` are required; everything else is optional.
 
 ```json
 {"id": "sample_001", "text": "Hello world"}
 {"id": "sample_002", "text": "This is a cloned voice.", "ref_audio": "/content/drive/MyDrive/ref.wav", "ref_text": "..."}
-{"id": "sample_003", "text": "This is a test.", "instruct": "male, british accent"}
+{"id": "sample_003", "text": "This is a test.", "instruct": "male, british accent", "num_step": 16, "speed": 1.1}
 ```
 
-Fields: `id`, `text`, `ref_audio`, `ref_text`, `instruct`, `num_step`, `speed`, `duration`, `seed`, `normalize_text`
+Fields: `id`, `text`, `ref_audio`, `ref_text`, `voice_prompt`, `instruct`, `language` / `language_id`,
+`num_step`, `guidance_scale`, `t_shift`, `denoise`, `position_temperature`, `class_temperature`,
+`layer_penalty_factor`, `speed`, `duration`, `postprocess_output`, `preprocess_prompt`,
+`pad_duration`, `fade_duration`, `audio_chunk_duration`, `audio_chunk_threshold`,
+`normalize_text`, `seed`
 """
                 )
                 with gr.Row():
@@ -483,7 +814,24 @@ Fields: `id`, `text`, `ref_audio`, `ref_text`, `instruct`, `num_step`, `speed`, 
                             minimum=0.5, maximum=2.0, value=1.0, step=0.05,
                             label="Default speed",
                         )
+                        batch_language = gr.Textbox(
+                            label="Default language (optional)",
+                            placeholder="English / en / ...",
+                        )
                         batch_norm = gr.Checkbox(value=False, label="Normalize text")
+                        with gr.Accordion("🧠 Advanced defaults", open=False):
+                            batch_guidance = gr.Slider(
+                                minimum=0.0, maximum=10.0, value=2.0, step=0.1,
+                                label="guidance_scale",
+                            )
+                            batch_t_shift = gr.Slider(
+                                minimum=0.0, maximum=1.0, value=0.1, step=0.01,
+                                label="t_shift",
+                            )
+                            batch_denoise = gr.Checkbox(value=True, label="denoise")
+                            batch_postprocess = gr.Checkbox(
+                                value=True, label="postprocess_output"
+                            )
                         batch_save = gr.Checkbox(value=False, label="Save copies to directory")
                         batch_out_dir = gr.Textbox(
                             value="/content/drive/MyDrive/OmniVoice_Outputs",
@@ -498,21 +846,65 @@ Fields: `id`, `text`, `ref_audio`, `ref_text`, `instruct`, `num_step`, `speed`, 
 
                 batch_btn.click(
                     ui_batch,
-                    inputs=[batch_file, batch_num_step, batch_speed, batch_norm, batch_save, batch_out_dir],
+                    inputs=[
+                        batch_file, batch_num_step, batch_speed,
+                        batch_guidance, batch_t_shift, batch_denoise, batch_postprocess,
+                        batch_language, batch_norm, batch_save, batch_out_dir,
+                    ],
                     outputs=[batch_zip, batch_log],
                 )
 
             # ---------------------------- System ---------------------------- #
-            with gr.Tab("🛠️ System"):
-                info = gr.Textbox(label="Environment", lines=8, interactive=False)
-                reload_btn = gr.Button("🔄 Reload model")
-                reload_btn.click(ui_reload, outputs=info)
+            with gr.Tab("🛠️ Engine / System"):
+                info = gr.Textbox(label="Environment", lines=9, interactive=False)
+                with gr.Accordion("🔁 Model / Whisper ASR", open=False):
+                    gr.Markdown(
+                        "Change the Whisper model used to auto-transcribe reference audio, "
+                        "then reload. Reloading also resets LoRA / FlashInfer."
+                    )
+                    asr_model_name = gr.Textbox(
+                        label="Whisper ASR model (optional)",
+                        placeholder="openai/whisper-large-v3",
+                    )
+                    asr_device = gr.Textbox(
+                        label="Whisper device (optional)",
+                        placeholder="cuda:0 / cpu",
+                    )
+                    reload_btn = gr.Button("🔄 Reload model")
+
+                with gr.Accordion("🧩 LoRA adapter", open=False):
+                    lora_path = gr.Textbox(
+                        label="LoRA adapter directory / path",
+                        placeholder="/content/drive/MyDrive/lora_checkpoint",
+                    )
+                    lora_btn = gr.Button("Apply LoRA adapter")
+
+                with gr.Accordion("⚡ FlashInfer acceleration", open=False):
+                    gr.Markdown(
+                        "Requires `flashinfer-python` and a CUDA GPU. "
+                        "Recommended for batch=1; CUDA graphs help low-latency single-stream use."
+                    )
+                    fi_cuda_graph = gr.Checkbox(value=False, label="Enable CUDA graph")
+                    fi_btn = gr.Button("Enable FlashInfer")
+
+                adv_status = gr.Textbox(label="Engine status", lines=4, interactive=False)
+
+                reload_btn.click(
+                    ui_reload,
+                    inputs=[asr_model_name, asr_device],
+                    outputs=[info],
+                )
+                lora_btn.click(ui_apply_lora, inputs=[lora_path], outputs=[adv_status])
+                fi_btn.click(ui_enable_flashinfer, inputs=[fi_cuda_graph], outputs=[adv_status])
+
                 gr.Markdown(
                     """
 **Tips**
 - Use a 3-10 second reference audio clip for the best results.
 - In cross-lingual cloning, the accent comes from the reference audio language.
 - If you hit OOM, lower `num_step` or restart the runtime.
+- `duration` overrides `speed`; set `postprocess_output=False` if the output must match `duration` exactly.
+- Long text is automatically chunked using `audio_chunk_duration` / `audio_chunk_threshold`.
 - Without `--share` you only get a local URL.
 """
                 )
@@ -529,6 +921,7 @@ def main() -> None:
     parser.add_argument("--share", action="store_true", help="create a public gradio.live link")
     parser.add_argument("--preload", action="store_true", help="load the model before launching")
     parser.add_argument("--model", default=None, help="override model id")
+    parser.add_argument("--lora", default=None, help="apply a LoRA adapter before launching")
     args = parser.parse_args()
 
     global MODEL_ID
@@ -538,6 +931,12 @@ def main() -> None:
     if args.preload:
         try:
             get_model()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+
+    if args.lora:
+        try:
+            ui_apply_lora(args.lora)
         except Exception:  # noqa: BLE001
             traceback.print_exc()
 
